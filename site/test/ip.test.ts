@@ -28,11 +28,12 @@ describe("rateLimitKey", () => {
     expect(rateLimitKey("203.0.113.7")).toBe("203.0.113.7");
     expect(rateLimitKey("::ffff:203.0.113.7")).toBe("203.0.113.7");
   });
-  it("buckets IPv6 by /64, since one subscriber usually holds a whole /64", () => {
-    expect(rateLimitKey("2001:db8:1:2:aaaa::1")).toBe("2001:db8:1:2::/64");
-    expect(rateLimitKey("2001:0DB8:0001:0002:ffff:ffff:ffff:ffff")).toBe("2001:db8:1:2::/64");
-    expect(rateLimitKey("2001:db8::1")).toBe("2001:db8:0:0::/64");
-    expect(rateLimitKey("::1")).toBe("0:0:0:0::/64");
+  it("buckets IPv6 by /48, since one VPS or home delegation often holds a whole /48", () => {
+    expect(rateLimitKey("2001:db8:1:2:aaaa::1")).toBe("2001:db8:1::/48");
+    expect(rateLimitKey("2001:db8:1:ffff::9")).toBe("2001:db8:1::/48");
+    expect(rateLimitKey("2001:0DB8:0001:0002:ffff:ffff:ffff:ffff")).toBe("2001:db8:1::/48");
+    expect(rateLimitKey("2001:db8::1")).toBe("2001:db8:0::/48");
+    expect(rateLimitKey("::1")).toBe("0:0:0::/48");
   });
   it("passes non-IP values through", () => {
     expect(rateLimitKey("unknown")).toBe("unknown");

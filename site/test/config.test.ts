@@ -39,6 +39,14 @@ describe("loadConfig", () => {
     expect(cfg.rpcUrl).toBe("http://127.0.0.1:8114");
   });
 
+  it("FAUCET_DAILY_CAP defaults to 40 and must be a positive integer", () => {
+    expect(loadConfig({ FAUCET_PRIVKEY: KEY }).faucetDailyCap).toBe(40);
+    expect(loadConfig({ FAUCET_PRIVKEY: KEY, FAUCET_DAILY_CAP: "12" }).faucetDailyCap).toBe(12);
+    for (const bad of ["0", "-1", "2.5", "x"]) {
+      expect(() => loadConfig({ FAUCET_PRIVKEY: KEY, FAUCET_DAILY_CAP: bad })).toThrow(/FAUCET_DAILY_CAP/);
+    }
+  });
+
   it("rejects a bad PORT", () => {
     expect(() => loadConfig({ FAUCET_PRIVKEY: KEY, PORT: "nope" })).toThrow(/PORT/);
   });

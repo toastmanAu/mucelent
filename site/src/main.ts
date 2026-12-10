@@ -50,7 +50,7 @@ const providers = cfg.registry
 
 const app = createApp({
   faucet: createFaucet(signer),
-  limits: new LimitStore(cfg.dbPath),
+  limits: new LimitStore(cfg.dbPath, { globalDailyLimit: cfg.faucetDailyCap }),
   providers,
   client,
   webDist: cfg.webDist,

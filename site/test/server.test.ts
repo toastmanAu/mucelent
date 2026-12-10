@@ -36,6 +36,8 @@ class FakeFaucet implements Faucet {
 
 let client: FakeChainClient;
 let address: string;
+/** A distinct testnet address per n (same lock code, different args). */
+let addr: (n: number) => string;
 let mainnetAddress: string;
 let faucet: FakeFaucet;
 let logs: string[];
@@ -46,6 +48,8 @@ beforeEach(async () => {
   client = new FakeChainClient();
   const lock = (await new ccc.SignerCkbPrivateKey(client, "0x" + "44".repeat(32)).getRecommendedAddressObj()).script;
   address = ccc.Address.fromScript(lock, client).toString();
+  addr = (n) => ccc.Address.fromScript(
+    ccc.Script.from({ ...lock, args: `0x${n.toString(16).padStart(40, "0")}` }), client).toString();
   mainnetAddress = ccc.Address.fromScript(lock, new ccc.ClientPublicMainnet()).toString();
   faucet = new FakeFaucet();
   logs = [];
@@ -90,25 +94,57 @@ describe("POST /api/topup", () => {
 
   it("limit reached returns 429 with faucet link (fourth from one IP in 24 h)", async () => {
     for (const n of [1, 2, 3]) {
-      expect((await topup({ address, nodePubkey: pub(n) }, { cf: "203.0.113.9" })).status).toBe(200);
+      expect((await topup({ address: addr(n), nodePubkey: pub(n) }, { cf: "203.0.113.9" })).status).toBe(200);
     }
-    const res = await topup({ address, nodePubkey: pub(4) }, { cf: "203.0.113.9" });
+    const res = await topup({ address: addr(4), nodePubkey: pub(4) }, { cf: "203.0.113.9" });
     expect(res.status).toBe(429);
     expect(await res.json()).toEqual({ reason: "ip_daily_limit", faucetUrl: FAUCET_URL });
+  });
+
+  it("the same address from a new IP and a new node key is refused (one payout per lock, ever)", async () => {
+    expect((await topup({ address, nodePubkey: pub(1) }, { cf: "203.0.113.1" })).status).toBe(200);
+    const res = await topup({ address, nodePubkey: pub(2) }, { cf: "198.51.100.77" });
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ reason: "address_already_funded", faucetUrl: FAUCET_URL });
+    expect(faucet.calls).toHaveLength(1);
+  });
+
+  it("an IPv6 /48 sibling is counted with its neighbours", async () => {
+    for (const n of [1, 2, 3]) {
+      const cf = `2001:db8:77:${n}::1`; // a different /64 each time, one /48
+      expect((await topup({ address: addr(n), nodePubkey: pub(n) }, { cf })).status).toBe(200);
+    }
+    const res = await topup({ address: addr(4), nodePubkey: pub(4) }, { cf: "2001:db8:77:ffff::5" });
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ reason: "ip_daily_limit", faucetUrl: FAUCET_URL });
+  });
+
+  it("the global daily cap trips across many clients", async () => {
+    deps = { ...deps, limits: new LimitStore(join(mkdtempSync(join(tmpdir(), "mucelent-site-")), "limits.sqlite"), { globalDailyLimit: 3 }) };
+    app = createApp(deps);
+    for (const n of [1, 2, 3]) {
+      expect((await topup({ address: addr(n), nodePubkey: pub(n) }, { cf: `203.0.113.${n}` })).status).toBe(200);
+    }
+    const res = await topup({ address: addr(4), nodePubkey: pub(4) }, { cf: "203.0.113.4" });
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ reason: "faucet_daily_limit", faucetUrl: FAUCET_URL });
+    expect(faucet.calls).toHaveLength(3);
   });
 
   it("the pubkey limit keys on the normalised key (0x / uppercase are the same node)", async () => {
     const hex = "ab".repeat(32);
     expect((await topup({ address, nodePubkey: "0x03" + hex.toUpperCase() })).status).toBe(200);
-    expect((await topup({ address, nodePubkey: "03" + hex }, { cf: "203.0.113.50" })).status).toBe(429);
+    const res = await topup({ address: addr(2), nodePubkey: "03" + hex }, { cf: "203.0.113.50" });
+    expect(res.status).toBe(429);
+    expect((await res.json()).reason).toBe("node_already_funded");
   });
 
   it("a spoofed CF-Connecting-IP from a non-loopback peer is ignored", async () => {
     for (const n of [1, 2, 3]) {
-      const res = await topup({ address, nodePubkey: pub(n) }, { ip: "10.0.0.5", cf: `203.0.113.${n}` });
+      const res = await topup({ address: addr(n), nodePubkey: pub(n) }, { ip: "10.0.0.5", cf: `203.0.113.${n}` });
       expect(res.status).toBe(200);
     }
-    const res = await topup({ address, nodePubkey: pub(4) }, { ip: "10.0.0.5", cf: "203.0.113.200" });
+    const res = await topup({ address: addr(4), nodePubkey: pub(4) }, { ip: "10.0.0.5", cf: "203.0.113.200" });
     expect(res.status).toBe(429);
     expect((await res.json()).reason).toBe("ip_daily_limit");
   });
@@ -212,7 +248,7 @@ describe("POST /api/topup", () => {
   it("serialises sends: concurrent top-ups never overlap", async () => {
     faucet.delayMs = 10;
     const results = await Promise.all(
-      [1, 2, 3].map((n) => topup({ address, nodePubkey: pub(n) }, { cf: `203.0.113.${n}` })),
+      [1, 2, 3].map((n) => topup({ address: addr(n), nodePubkey: pub(n) }, { cf: `203.0.113.${n}` })),
     );
     expect(results.map((r) => r.status)).toEqual([200, 200, 200]);
     expect(faucet.peak).toBe(1);
@@ -299,7 +335,7 @@ describe("over a real socket", () => {
       const res = await fetch(`${base}/api/topup`, {
         method: "POST",
         headers: { "content-type": "application/json", "cf-connecting-ip": `203.0.113.${n}` },
-        body: JSON.stringify({ address, nodePubkey: pub(n) }),
+        body: JSON.stringify({ address: addr(n), nodePubkey: pub(n) }),
       });
       expect(res.status).toBe(200);
       expect(res.headers.get("cross-origin-embedder-policy")).toBe("require-corp");
@@ -308,10 +344,12 @@ describe("over a real socket", () => {
 });
 
 describe("IPv6 clients", () => {
-  it("count against one /64 bucket", async () => {
+  it("count against one /48 bucket (so also one /64)", async () => {
     for (const n of [1, 2, 3]) {
-      expect((await topup({ address, nodePubkey: pub(n) }, { cf: `2001:db8:1:2::${n}` })).status).toBe(200);
+      expect((await topup({ address: addr(n), nodePubkey: pub(n) }, { cf: `2001:db8:1:2::${n}` })).status).toBe(200);
     }
-    expect((await topup({ address, nodePubkey: pub(4) }, { cf: "2001:db8:1:2:ffff::9" })).status).toBe(429);
+    const res = await topup({ address: addr(4), nodePubkey: pub(4) }, { cf: "2001:db8:1:2:ffff::9" });
+    expect(res.status).toBe(429);
+    expect((await res.json()).reason).toBe("ip_daily_limit");
   });
 });

@@ -87,7 +87,7 @@ export function createApp(deps: AppDeps): Hono {
       const shortAddr = truncateAddress(address as string);
 
       const ip = rateLimitKey(clientIp(peerAddress(c), c.req.header("cf-connecting-ip")));
-      const reservation = deps.limits.reserve(pubkey, ip, now());
+      const reservation = deps.limits.reserve(pubkey, lock.hash(), ip, now());
       if (!reservation.ok) return c.json({ reason: reservation.reason, faucetUrl: FAUCET_URL }, 429);
 
       let txHash: ccc.Hex;

@@ -16,6 +16,8 @@ export interface Config {
   registryAllowLoopback: boolean;
   /** REGISTRY_LOCKS: the registrant locks whose MUCPROV1 cells are listed (at most 20). */
   registryLocks: RegistryLock[];
+  /** FAUCET_DAILY_CAP: payouts across all clients per rolling 24 h (default 40). */
+  faucetDailyCap: number;
 }
 
 /** A startup configuration problem. Its message never contains a secret value. */
@@ -41,6 +43,11 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   if (rpcUrl !== undefined && !/^(https?|wss?):\/\//.test(rpcUrl)) {
     throw new ConfigError("CKB_RPC_URL must be an http(s) or ws(s) URL");
   }
+  const capRaw = env.FAUCET_DAILY_CAP?.trim() || "40";
+  const faucetDailyCap = /^\d+$/.test(capRaw) ? Number(capRaw) : NaN;
+  if (!Number.isSafeInteger(faucetDailyCap) || faucetDailyCap < 1) {
+    throw new ConfigError("FAUCET_DAILY_CAP must be a positive integer");
+  }
   const registry = env.REGISTRY?.trim() === "1";
   let registryLocks: RegistryLock[];
   try {
@@ -62,5 +69,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     registry,
     registryLocks,
     registryAllowLoopback: env.REGISTRY_ALLOW_LOOPBACK?.trim() === "1",
+    faucetDailyCap,
   };
 }
