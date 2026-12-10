@@ -73,3 +73,9 @@ def test_max_open_invoices_default_and_positive(tmp_path):
     assert load(tmp_path, "max_open_invoices: 3\n").max_open_invoices == 3
     with pytest.raises(ValidationError):
         load(tmp_path, "max_open_invoices: 0\n")
+
+
+def test_extra_origins_default_empty_and_load(tmp_path):
+    assert load(tmp_path).extra_origins == []
+    c = load(tmp_path, 'extra_origins: ["http://127.0.0.1:8480"]\n')
+    assert c.extra_origins == ["http://127.0.0.1:8480"]

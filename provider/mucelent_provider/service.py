@@ -431,7 +431,7 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
 
     app = FastAPI(title="Mucelent provider", lifespan=lifespan)
     app.state.service = svc
-    app.add_middleware(CORSMiddleware, allow_origins=[cfg.site_origin],
+    app.add_middleware(CORSMiddleware, allow_origins=[cfg.site_origin, *cfg.extra_origins],
                        allow_methods=["GET", "POST"], allow_headers=["content-type"])
 
     @app.get("/info")

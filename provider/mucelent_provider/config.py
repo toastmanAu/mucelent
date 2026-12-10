@@ -26,6 +26,8 @@ class ProviderConfig(BaseModel):
     broker_url: str
     data_dir: str
     site_origin: str = "http://127.0.0.1:5173"
+    # More origins the web app may be served from (e.g. a local site next to the public one).
+    extra_origins: list[str] = Field(default_factory=list)
 
     @field_validator("costs")
     @classmethod

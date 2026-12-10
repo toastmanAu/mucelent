@@ -565,3 +565,14 @@ async def test_transient_broker_error_keeps_iteration(env):
     assert it1["pending"] is False and it1["failed"] is False
     assert it1["audio_url"] is not None
     assert got["credits_left"] == 8  # credits still spent
+
+
+async def test_cors_allows_extra_origins(env):
+    env.cfg = env.cfg.model_copy(update={"site_origin": "https://mucelent.example",
+                                         "extra_origins": ["http://127.0.0.1:8480"]})
+    env.build()
+    for origin in ("https://mucelent.example", "http://127.0.0.1:8480"):
+        r = await env.client.get("/info", headers={"Origin": origin})
+        assert r.headers["access-control-allow-origin"] == origin
+    r = await env.client.get("/info", headers={"Origin": "http://127.0.0.1:5173"})
+    assert "access-control-allow-origin" not in r.headers
