@@ -362,7 +362,8 @@ type DirectoryState =
 
 /**
  * `/api/providers` from the chain. One registry read (indexer + DNS pre-checks) has an overall
- * 8 s deadline; a failure or timeout falls back to `providers.json` for 60 s. After a good read
+ * 8 s deadline; a failure or timeout falls back to `providers.json` for 60 s, unless a good list
+ * already exists, which is then kept (and retried after 60 s). After a good read
  * the list is cached 60 s, then served stale while ONE background refresh runs. At most 20
  * entries with a fetchable url are polled through ProviderDirectory (pinned fetch), and an online
  * provider whose `/info.fnn_pubkey` differs from its registry cell is dropped. When nothing
@@ -437,8 +438,15 @@ export class RegistryDirectory implements ProviderSource {
         emptyLogged: false,
       };
     } catch (e) {
-      this.opts.log?.(`registry read failed, using providers.json: ${e instanceof Error ? e.message : String(e)}`);
-      this.state = { at: this.now(), kind: "fallback" };
+      const why = e instanceof Error ? e.message : String(e);
+      if (this.state?.kind === "good") {
+        // Keep the last good list; only record when we tried, so the retry waits the normal 60 s.
+        this.opts.log?.(`registry read failed, keeping the last good list: ${why}`);
+        this.state = { ...this.state, at: this.now() };
+      } else {
+        this.opts.log?.(`registry read failed, using providers.json: ${why}`);
+        this.state = { at: this.now(), kind: "fallback" };
+      }
     }
   }
 

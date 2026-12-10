@@ -235,8 +235,9 @@ malformed cells are skipped; on a duplicate id the newest block wins, across loc
 carries `registry: {id, lock_hash, block_number}` so it is visible who registered it. One
 registry read (all indexer pages plus the DNS pre-checks) has an overall 8 s deadline. A good
 read is cached 60 s, then served stale while a single background refresh runs, so a slow indexer
-never stalls `/api/providers`. If the read fails or times out, `/api/providers` answers from
-`providers.json` (also for 60 s). If the registry yields no usable entry (none registered, none
+never stalls `/api/providers`. If a read fails or times out while a good list exists, that list
+is kept and the read is retried after the normal 60 s; with no good list yet, `/api/providers`
+answers from `providers.json` (also for 60 s). If the registry yields no usable entry (none registered, none
 with a fetchable url, or every online one dropped by the pubkey check), `providers.json` answers
 too and one log line says why: `providers.json` is the trusted source, so falling back costs no
 trust and avoids a silently empty site. `REGISTRY_ALLOW_LOOPBACK=1` is for local runs only. The production unit stays on

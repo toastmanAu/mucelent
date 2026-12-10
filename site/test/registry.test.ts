@@ -229,6 +229,10 @@ describe("registry url SSRF guard", () => {
     for (const a of ["1.1.1.1", "172.32.0.1", "2606:4700::1111"]) expect(classifyAddress(a)).toBe("public");
     // IPv4-compatible IPv6 (::/96, deprecated) never counts as public
     for (const a of ["::8.8.8.8", "::808:808", "::10.0.0.1"]) expect(classifyAddress(a), a).toBe("private");
+    // hex-written IPv4-mapped addresses classify like the IPv4 address they map
+    expect(classifyAddress("::ffff:7f00:1")).toBe("loopback");
+    expect(classifyAddress("::FFFF:a00:1")).toBe("private");
+    expect(classifyAddress("::ffff:808:808")).toBe("public");
   });
 
   it("refuses loopback, private and link-local hosts when loopback is not allowed", async () => {
@@ -236,6 +240,7 @@ describe("registry url SSRF guard", () => {
     for (const url of ["http://127.0.0.1:8500", "http://localhost:8500", "http://[::1]:8500", "http://192.168.68.134:9990", "http://169.254.169.254/latest", "http://10.0.0.5", "http://[fe80::1]/"]) {
       expect(await isFetchableRegistryUrl(url, opts), url).toBe(false);
     }
+    expect(await isFetchableRegistryUrl("http://[::ffff:7f00:1]:8500", opts)).toBe(false);
     expect(await isFetchableRegistryUrl("http://1.1.1.1:8500", opts)).toBe(true);
   });
 
@@ -379,6 +384,39 @@ describe("RegistryDirectory", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect((await dir.list())[0]).toMatchObject({ registry: { block_number: 2 } });
     expect(reads).toBe(2);
+  });
+
+  it("keeps the last good list when a background refresh fails or hangs past the deadline", async () => {
+    const url = await serveInfo({ fnn_pubkey: PK_A });
+    for (const mode of ["fail", "hang"] as const) {
+      let t = 0;
+      let reads = 0;
+      const logs: string[] = [];
+      const dir = new RegistryDirectory(NO_RPC, fallback, {
+        allowLoopback: true,
+        now: () => t,
+        deadlineMs: 100,
+        log: (l) => logs.push(l),
+        fetchRegistry: async () => {
+          reads++;
+          if (reads === 1) return [entry("a", url, PK_A, 1)];
+          if (mode === "fail") throw new Error("Indexer request timeout");
+          return new Promise<never>(() => {});
+        },
+      });
+      expect((await dir.list())[0]).toMatchObject({ url, registry: { block_number: 1 } });
+      t = REGISTRY_CACHE_MS + 1;
+      await dir.list(); // starts the background refresh
+      await new Promise((r) => setTimeout(r, 200)); // past the deadline
+      expect(logs.some((l) => /registry read failed/.test(l)), mode).toBe(true);
+      const after = await dir.list();
+      expect(after, mode).not.toBe(FALLBACK);
+      expect(after[0], mode).toMatchObject({ url, registry: { block_number: 1 } });
+      expect(reads, mode).toBe(2); // failure time recorded: no immediate retry
+      t = 2 * REGISTRY_CACHE_MS + 2;
+      await dir.list();
+      expect(reads, mode).toBe(3); // retried after the normal interval
+    }
   });
 
   it("polls at most 20 entries", async () => {
