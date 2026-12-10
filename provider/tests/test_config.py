@@ -66,3 +66,10 @@ def test_example_config_loads():
     from pathlib import Path
     c = ProviderConfig.load(Path(__file__).parent.parent / "config.example.yaml")
     assert c.max_queue_eta_s == 1800 and c.costs == {"song": 3, "instrumental": 2, "lyrics": 1}
+
+
+def test_max_open_invoices_default_and_positive(tmp_path):
+    assert load(tmp_path).max_open_invoices == 20
+    assert load(tmp_path, "max_open_invoices: 3\n").max_open_invoices == 3
+    with pytest.raises(ValidationError):
+        load(tmp_path, "max_open_invoices: 0\n")

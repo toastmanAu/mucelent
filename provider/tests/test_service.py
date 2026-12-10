@@ -461,3 +461,69 @@ async def test_key_never_logged(env, caplog):
     assert env.store.get(req["id"]).state == "ready"
     assert "settle" in caplog.text
     assert k.hex() not in caplog.text and repr(k) not in caplog.text
+
+
+async def test_ready_request_expires_if_node_timed_out_payment(env):
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    env.rpc.fail.add("settle")
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "ready"  # node still holds it: keep retrying
+    env.rpc.invoices[req["payment_hash"]] = "Expired"  # hold timed out on the node
+    env.rpc.fail.discard("settle")
+    settle_calls = []
+    real_settle = env.rpc.settle
+
+    async def failing_settle(h, k):
+        settle_calls.append(h)
+        raise FiberRpcError(-1, "invoice expired")
+
+    env.rpc.settle = failing_settle
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "expired"
+    await env.svc.tick()
+    assert len(settle_calls) == 1  # stopped retrying
+    env.rpc.settle = real_settle
+    assert env.rpc.settled == []
+    # Cancelled on the node is treated the same way
+    req2 = await env.create()
+    env.rpc.invoices[req2["payment_hash"]] = "Received"
+    env.rpc.fail.add("settle")
+    await env.svc.tick()
+    env.rpc.invoices[req2["payment_hash"]] = "Cancelled"
+    await env.svc.tick()
+    assert env.store.get(req2["id"]).state == "expired"
+
+
+async def test_too_many_open_invoices_is_429(env):
+    env.cfg = env.cfg.model_copy(update={"max_open_invoices": 2})
+    env.build()
+    await env.create()
+    b = await env.create()
+    r = await env.client.post("/requests", json={"idea": "x", "kind": "song", "lyrics": "l",
+                                                 "style": "s"})
+    assert r.status_code == 429 and r.json() == {"reason": "too_many_open"}
+    assert len(env.rpc.created) == 2
+    env.rpc.invoices[b["payment_hash"]] = "Expired"
+    await env.svc.tick()
+    await env.create()  # a slot freed up
+
+
+async def test_failed_iteration_refunds_credits(env):
+    req = await env.settled_request()
+    rid = req["id"]
+    env.broker.fail_kinds.add("instrumental")
+    r = await env.client.post(f"/requests/{rid}/iterations", json={"action": "instrumental"})
+    assert r.json()["credits_left"] == 8
+    await env.svc.tick()
+    got = (await env.client.get(f"/requests/{rid}")).json()
+    assert got["credits_left"] == 10
+    assert got["iterations"][1]["failed"] is True
+    await env.svc.tick()  # refunded exactly once
+    assert env.store.get(rid).credits_left == 10
+    # a job the broker lost is refunded too
+    env.broker.fail_kinds.clear()
+    env.broker.forget = True
+    await env.client.post(f"/requests/{rid}/iterations", json={"action": "lyrics"})
+    await env.svc.tick()
+    assert env.store.get(rid).credits_left == 10

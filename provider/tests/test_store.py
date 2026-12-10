@@ -153,3 +153,28 @@ def test_iterations_unknown_request_raises(store):
         store.iterations("missing")
     with pytest.raises(NotFound):
         store.record_iteration("missing", 0, "song", "", "")
+
+
+def test_ready_can_expire_but_not_cancel(store):
+    r = _mk(store)
+    for s in ("paid_held", "rendering", "ready"):
+        store.transition(r.id, s)
+    assert store.transition(r.id, "expired").state == "expired"
+    with pytest.raises(IllegalTransition):
+        store.transition(r.id, "settled")
+
+
+def test_refund_adds_cost_back_capped_at_allowance(store):
+    r = _mk(store)
+    with pytest.raises(NotSettled):
+        store.refund(r.id, "song")
+    _settle(store, r.id)
+    assert store.spend(r.id, "song") == 7
+    assert store.spend(r.id, "lyrics") == 6
+    assert store.refund(r.id, "song") == 9
+    assert store.refund(r.id, "song") == 10  # capped at the allowance, never 12
+    assert store.get(r.id).credits_left == 10
+    with pytest.raises(ValueError):
+        store.refund(r.id, "bogus")
+    with pytest.raises(NotFound):
+        store.refund("missing", "song")

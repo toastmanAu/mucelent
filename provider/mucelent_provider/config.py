@@ -22,6 +22,7 @@ class ProviderConfig(BaseModel):
     costs: dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_COSTS))
     kinds: list[Literal["song", "instrumental"]]
     max_queue_eta_s: int = 1800
+    max_open_invoices: int = Field(default=20, gt=0)
     broker_url: str
     data_dir: str
     site_origin: str = "http://127.0.0.1:5173"

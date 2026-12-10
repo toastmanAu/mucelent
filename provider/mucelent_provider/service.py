@@ -145,6 +145,7 @@ class ProviderService:
                 log.warning("invoice_status failed for %s: %s", r.id, e)
             return
         if status == "Received":
+            # Amount is not re-checked: fnn refuses a payment below a hold invoice's amount.
             self.store.transition(r.id, "paid_held")
             log.info("payment held for %s", r.id)
         elif status == "Expired":
@@ -231,7 +232,16 @@ class ProviderService:
             await self.rpc.settle(r.payment_hash, k)
         except FiberRpcError as e:
             log.warning("settle failed for %s: %s", r.id, _redact(str(e), k))
-            if await self._invoice_status_or_none(r) != "Paid":  # crash after a past settle?
+            status = await self._invoice_status_or_none(r)
+            if status in ("Expired", "Cancelled"):
+                # The node dropped the hold (e.g. TLC timeout): the payer is refunded, and
+                # settling is no longer possible. Stop retrying.
+                self.store.transition(r.id, "expired")
+                self._render_jobs.pop(r.id, None)
+                self._job_status.pop(r.id, None)
+                log.error("held payment for %s was %s on the node before settle", r.id, status)
+                return
+            if status != "Paid":  # Paid: a crash after an earlier, successful settle
                 return
         self.store.transition(r.id, "settled")
         self._render_jobs.pop(r.id, None)
@@ -269,12 +279,21 @@ class ProviderService:
                     continue
                 else:
                     log.warning("iteration %s/%d failed", *key)
-                    self._iter_failed.add(key)
+                    self._fail_iteration(key, action)
             except Exception:
                 log.exception("iteration %s/%d could not be delivered", *key)
-                self._iter_failed.add(key)
+                self._fail_iteration(key, action)
             self._iter_jobs.pop(key, None)
             self._job_status.pop(key[0], None)
+
+    def _fail_iteration(self, key: tuple[str, int], action: str) -> None:
+        # Called at most once per key: the caller drops the job from _iter_jobs right after.
+        self._iter_failed.add(key)
+        try:
+            left = self.store.refund(key[0], action)
+            log.info("refunded %s for failed iteration %s/%d (credits %d)", action, *key, left)
+        except Exception:
+            log.exception("refund failed for iteration %s/%d", *key)
 
     async def _deliver_iteration(self, key: tuple[str, int], action: str, result: str) -> None:
         rid, n = key
@@ -446,6 +465,9 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
             return _reason(503, "broker_unavailable")
         if eta > cfg.max_queue_eta_s:
             return _reason(503, "queue_full", queue_eta_s=eta)
+        # Checked with no await before create, so concurrent posts cannot overshoot the cap.
+        if len(store.list_in({"invoiced"})) >= cfg.max_open_invoices:
+            return _reason(429, "too_many_open")
         r = store.create(body.idea, body.kind, body.lyrics, body.style)
         store.record_iteration(r.id, 0, body.kind, body.lyrics, body.style)
         k = crypto.new_key()

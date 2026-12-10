@@ -20,7 +20,7 @@ _ALLOWED: dict[str, tuple[str, ...]] = {
     "invoiced": ("paid_held", "expired", "cancelled"),
     "paid_held": ("rendering", "cancelled"),
     "rendering": ("ready", "cancelled", "paid_held"),
-    "ready": ("settled",),
+    "ready": ("settled", "expired"),  # expired: the node dropped the hold before settle
 }
 
 
@@ -207,6 +207,22 @@ class Store:
         if state != "settled":
             raise NotSettled(f"{id}: cannot spend in state {state!r}")
         raise NoCredits(f"{id}: not enough credits for {action!r}")
+
+    def refund(self, id: str, action: str) -> int:
+        """Give back an action's cost (failed job). Never exceeds the allowance."""
+        if action not in self._costs:
+            raise ValueError(f"unknown action {action!r}")
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE requests SET credits_left = MIN(credits_left + ?, ?), updated_at=?"
+                " WHERE id=? AND state='settled'",
+                (self._costs[action], self._allowance, time.time(), id),
+            )
+            if cur.rowcount == 1:
+                return self._db.execute(
+                    "SELECT credits_left FROM requests WHERE id=?", (id,)).fetchone()[0]
+        state = self.get(id).state
+        raise NotSettled(f"{id}: cannot refund in state {state!r}")
 
     def list_in(self, states: set[str]) -> list[Request]:
         if not states:
