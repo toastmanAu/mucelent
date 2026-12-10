@@ -1,5 +1,7 @@
 import { ccc } from "@ckb-ccc/core";
-import { REGISTRY_PREFIX_HEX, decodeRegistryData, encodeRegistryData, type RegistryRecord } from "./registry.js";
+import {
+  REGISTRY_PREFIX_HEX, decodeRegistryData, encodeRegistryData, isFetchableRegistryUrl, type Lookup, type RegistryRecord,
+} from "./registry.js";
 import { FEE_RATE, MAX_FEE_SHANNONS } from "./topup.js";
 
 export { ccc };
@@ -121,4 +123,24 @@ export async function buildRegistrationTx(
   const replaced = old.map((c) => c.outPoint);
   const fee = await checkRegistrationTx(signed, signer.client, lock, record.id, data, capacity, replaced);
   return { signed, fee, size: signed.toBytes().length + 4, capacity, replaced };
+}
+
+/**
+ * The url a provider registers (M-5): its own `/info.public_url` if given, else the
+ * `--provider-url` it was reached at. Either way it must be https on a host that resolves only to
+ * public addresses, because the site's registry reader refuses anything else (a loopback or
+ * private url would register a cell that is silently never listed).
+ */
+export async function registrationUrl(
+  info: Record<string, unknown>,
+  providerUrl: string,
+  lookup?: Lookup,
+): Promise<string> {
+  const raw = typeof info.public_url === "string" ? info.public_url : providerUrl;
+  const url = raw.replace(/\/+$/, "");
+  const https = /^https:\/\//i.test(url);
+  if (!https || !(await isFetchableRegistryUrl(url, { allowLoopback: false, lookup }))) {
+    throw new Error(`the registered url must be an https URL on a public host (got ${url.slice(0, 200)}); set public_url in the provider config`);
+  }
+  return url;
 }

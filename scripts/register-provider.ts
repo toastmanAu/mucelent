@@ -3,10 +3,13 @@
 //   site/node_modules/.bin/tsx scripts/register-provider.ts \
 //     --provider-url http://127.0.0.1:8500 --key-file <path> [--dry-run]
 //
+// --provider-url is where /info is read. The url REGISTERED is /info.public_url (or, without one,
+// --provider-url), and it must be https on a public host: the site never lists anything else.
+//
 // The key file must hold a PLAINTEXT 32-byte hex secp256k1 key. It is never printed or logged.
 // CKB_RPC_URL selects a node (default: CCC's public testnet endpoints).
 import { readFileSync } from "node:fs";
-import { buildRegistrationTx, ccc } from "../site/src/registry-tx.js";
+import { buildRegistrationTx, ccc, registrationUrl } from "../site/src/registry-tx.js";
 import { validateRecord } from "../site/src/registry.js";
 
 function usage(msg: string): never {
@@ -57,8 +60,8 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const key = readKey(args.keyFile);
   const info = await readInfo(args.providerUrl);
-  const publicUrl = [info.public_url, info.url].find((u) => typeof u === "string" && /^https?:\/\//.test(u));
-  const record = validateRecord({ id: info.id, url: publicUrl ?? args.providerUrl, fnn_pubkey: info.fnn_pubkey });
+  const url = await registrationUrl(info, args.providerUrl);
+  const record = validateRecord({ id: info.id, url, fnn_pubkey: info.fnn_pubkey });
   if (!record) throw new Error("/info does not give a valid id and fnn_pubkey (or the url is invalid)");
 
   const rpcUrl = process.env.CKB_RPC_URL?.trim();

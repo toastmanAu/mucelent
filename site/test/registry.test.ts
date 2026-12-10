@@ -1,3 +1,4 @@
+import { registrationUrl } from "../src/registry-tx.js";
 import { ccc } from "@ckb-ccc/core";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -604,5 +605,28 @@ describe("buildRegistrationTx", () => {
     await expect(checkRegistrationTx(r.signed, client, lock, record.id, data, r.capacity, [])).rejects.toThrow(/could not be proven/);
     client.lie = undefined;
     await expect(checkRegistrationTx(r.signed, client, lock, record.id, data, r.capacity + 1n, [])).rejects.toThrow(/registry output/);
+  });
+});
+
+describe("registrationUrl (M-5)", () => {
+  const lookup = async (host: string) => (host === "a.example.com" ? ["203.0.113.10"] : host === "internal.example" ? ["10.0.0.5"] : []);
+  it("registers the provider's own public_url when /info gives one", async () => {
+    expect(await registrationUrl({ public_url: "https://a.example.com/" }, "http://127.0.0.1:8500", lookup))
+      .toBe("https://a.example.com");
+  });
+  it("falls back to --provider-url only when it is itself https and public", async () => {
+    expect(await registrationUrl({}, "https://a.example.com", lookup)).toBe("https://a.example.com");
+  });
+  it("refuses loopback, private, plain-http or unresolvable urls with a plain message", async () => {
+    for (const [info, arg] of [
+      [{ public_url: "http://127.0.0.1:8500" }, "http://127.0.0.1:8500"],
+      [{}, "http://127.0.0.1:8500"],
+      [{ public_url: "http://a.example.com" }, "http://127.0.0.1:8500"],
+      [{ public_url: "https://internal.example" }, "http://127.0.0.1:8500"],
+      [{ public_url: "https://localhost" }, "http://127.0.0.1:8500"],
+      [{ public_url: "https://nowhere.example" }, "http://127.0.0.1:8500"],
+    ] as const) {
+      await expect(registrationUrl(info, arg, lookup)).rejects.toThrow(/https URL on a public host/);
+    }
   });
 });

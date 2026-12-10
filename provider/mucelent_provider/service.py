@@ -494,7 +494,8 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
         return {"id": cfg.id, "name": cfg.name, "price_shannons": cfg.price_shannons,
                 "allowance": cfg.allowance, "costs": cfg.costs, "kinds": cfg.kinds,
                 "fnn_pubkey": await svc.pubkey(), "fnn_ws_addr": cfg.fnn_ws_addr,
-                "fnn_p2p_addr": cfg.fnn_p2p_addr, "queue_eta_s": eta}
+                "fnn_p2p_addr": cfg.fnn_p2p_addr, "queue_eta_s": eta,
+                "public_url": cfg.public_url}  # what register-provider.ts registers
 
     def _client(request: HttpRequest) -> str:
         peer = request.client.host if request.client else None
