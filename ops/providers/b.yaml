@@ -2,13 +2,13 @@
 # (port 8501). The fnn RPC token, if any, comes from MUCELENT_FNN_TOKEN, never this file.
 id: provider-b
 name: "Loop Garage"
-# Base for audio URLs. Local for now; becomes the public provider hostname with the tunnel step.
-public_url: "http://127.0.0.1:8501"
+# Base for audio URLs: the public provider hostname (Cloudflare Tunnel -> 127.0.0.1:8501).
+public_url: "https://mucelent-b.wyltekindustries.com"
 fnn_rpc_url: "http://127.0.0.1:8251"
 # Public wss multiaddr proven by Task 1 (Cloudflare Tunnel -> 127.0.0.1:8241 /ws).
 fnn_ws_addr: "/dns4/mucelent-b-ws.wyltekindustries.com/tcp/443/wss/p2p/QmVoapQQKW61cV55v58JbGV5iv1FXr7z3T1bifozLWw5SZ"
-# Plain TCP P2P address for a listener's own fnn (it cannot dial /wss). Loopback for now, like
-# public_url; becomes a public host:port with the public step.
+# Plain TCP P2P address for a listener's own fnn (it cannot dial /wss). Loopback on purpose: the
+# tunnel carries HTTP/ws only, so bring-your-own-node payers must run on this host or LAN.
 fnn_p2p_addr: "/ip4/127.0.0.1/tcp/8241/p2p/QmVoapQQKW61cV55v58JbGV5iv1FXr7z3T1bifozLWw5SZ"
 price_shannons: 1200000000        # 12 CKB per paid request
 kinds: [instrumental, song]

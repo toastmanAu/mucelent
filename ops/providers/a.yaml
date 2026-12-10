@@ -2,13 +2,13 @@
 # (port 8500). The fnn RPC token, if any, comes from MUCELENT_FNN_TOKEN, never this file.
 id: provider-a
 name: "Night Owl Studio"
-# Base for audio URLs. Local for now; becomes the public provider hostname with the tunnel step.
-public_url: "http://127.0.0.1:8500"
+# Base for audio URLs: the public provider hostname (Cloudflare Tunnel -> 127.0.0.1:8500).
+public_url: "https://mucelent-a.wyltekindustries.com"
 fnn_rpc_url: "http://127.0.0.1:8250"
 # Public wss multiaddr proven by Task 1 (Cloudflare Tunnel -> 127.0.0.1:8240 /ws).
 fnn_ws_addr: "/dns4/mucelent-a-ws.wyltekindustries.com/tcp/443/wss/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw"
-# Plain TCP P2P address for a listener's own fnn (it cannot dial /wss). Loopback for now, like
-# public_url; becomes a public host:port with the public step.
+# Plain TCP P2P address for a listener's own fnn (it cannot dial /wss). Loopback on purpose: the
+# tunnel carries HTTP/ws only, so bring-your-own-node payers must run on this host or LAN.
 fnn_p2p_addr: "/ip4/127.0.0.1/tcp/8240/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw"
 price_shannons: 2000000000        # 20 CKB per paid request
 kinds: [song]
