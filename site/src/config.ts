@@ -1,0 +1,46 @@
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export interface Config {
+  faucetPrivkey: `0x${string}`;
+  port: number;
+  host: string;
+  rpcUrl: string | undefined;
+  dbPath: string;
+  webDist: string;
+  providersFile: string;
+}
+
+/** A startup configuration problem. Its message never contains a secret value. */
+export class ConfigError extends Error {
+  override name = "ConfigError";
+}
+
+const siteDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+export function loadConfig(env: Record<string, string | undefined>): Config {
+  const raw = env.FAUCET_PRIVKEY?.trim();
+  if (!raw) {
+    throw new ConfigError("FAUCET_PRIVKEY is not set; refusing to start (the top-up faucet needs it)");
+  }
+  if (!/^(0x)?[0-9a-fA-F]{64}$/.test(raw)) {
+    throw new ConfigError("FAUCET_PRIVKEY is malformed: expected 32 bytes of hex, optionally 0x-prefixed");
+  }
+  const port = Number(env.PORT ?? "8480");
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new ConfigError("PORT must be an integer between 0 and 65535");
+  }
+  const rpcUrl = env.CKB_RPC_URL?.trim() || undefined;
+  if (rpcUrl !== undefined && !/^(https?|wss?):\/\//.test(rpcUrl)) {
+    throw new ConfigError("CKB_RPC_URL must be an http(s) or ws(s) URL");
+  }
+  return {
+    faucetPrivkey: `0x${raw.replace(/^0x/, "").toLowerCase()}`,
+    port,
+    host: env.HOST?.trim() || "127.0.0.1",
+    rpcUrl,
+    dbPath: env.LIMITS_DB?.trim() || join(siteDir, "data", "limits.sqlite"),
+    webDist: env.WEB_DIST?.trim() || resolve(siteDir, "..", "web", "dist"),
+    providersFile: env.PROVIDERS_FILE?.trim() || join(siteDir, "providers.json"),
+  };
+}

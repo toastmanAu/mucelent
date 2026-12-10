@@ -97,3 +97,22 @@ Versions follow upstream's `uv.lock`, except torch and torchaudio (ROCm builds, 
 
 Attribution for generated instrumentals: made with **Stable Audio 3 Medium** by Stability AI.
 Powered by Stability AI.
+
+## Site backend (Task 11)
+
+npm packages in `site/` (exact versions pinned by `site/package-lock.json`). Mucelent's site
+code is written for this project; these are installed, not copied.
+
+| Package | Version | Licence | Use |
+|---|---|---|---|
+| hono | 5.0.1 | MIT | HTTP routing, body limit middleware |
+| @hono/node-server | 2.1.11 | MIT | Node HTTP adapter, static files, peer address |
+| @ckb-ccc/core | 1.24.0 | MIT | Testnet address parsing; building, signing and sending the top-up transaction |
+| better-sqlite3 | 13.2.0 | MIT | Top-up limit store (bundles SQLite, public domain) |
+| typescript (dev) | 7.0.2 | Apache-2.0 | Type checking |
+| vitest (dev) | 5.1.2 | MIT | Tests |
+| tsx (dev) | 4.23.15 | MIT | Runs the TypeScript entry point (`npm start`) |
+| @types/node, @types/better-sqlite3 (dev) | 26.6.12, 9.6.0 | MIT | Type definitions |
+
+`@ckb-ccc/core` pulls in further transitive dependencies (noble curves/hashes, bech32, ws,
+ethers, @joyid/ckb); see the lock file.

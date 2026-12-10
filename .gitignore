@@ -7,3 +7,8 @@ node_modules/
 .superpowers/
 scripts/spike/.spike-secrets.json
 scripts/spike/dist/
+site/node_modules/
+site/data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
