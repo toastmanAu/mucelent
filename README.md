@@ -1,0 +1,112 @@
+# Mucelent
+
+> DRAFT — Phill to rewrite in his own voice before submitting.
+
+Type an idea for a song. Get lyrics back for free. Pick a GPU provider, pay once over Fiber,
+and the song unlocks the moment the provider is paid.
+
+- Hosted: https://mucelent.wyltekindustries.com — `TODO(Phill): confirm live before submitting`
+- Network: CKB **testnet** only. No real money moves.
+- Hackathon: "Show Me the Use Case: Fiber Network Product Hackathon" (Nervos).
+- More detail: [technical breakdown](docs/technical-breakdown.md),
+  [submission answers](docs/submission.md), [video script](docs/video-script.md),
+  [operating notes and live results](docs/operating.md), [third-party code and models](docs/third-party.md).
+
+## What it does
+
+1. **Idea.** You type something like "sad country song about my dog".
+2. **Draft.** A local text model (`qwen4:35b-a3b`, on Ollama) writes lyrics and a style. Drafts
+   are free: three per browser session, per provider. You can edit them.
+3. **Provider.** You pick a GPU provider. Each one shows its price, its models and its credit table.
+   A song is rendered with YuE2 (vocals); an instrumental with Stable Audio 3.
+4. **Wallet.** A Fiber node starts in your browser tab. A testnet top-up button funds it, and it
+   opens a channel straight to the provider. If you run your own `fnn`, you can use that instead.
+5. **Pay.** Your node pays a Fiber **hold invoice**. The money is locked in the channel, not spent.
+6. **Render.** The provider renders the song, encrypts it, and stores it.
+7. **Unlock.** The provider settles the invoice. Settling reveals the preimage, and the preimage
+   *is* the song's key. Your browser checks it against the payment hash and decrypts the song.
+8. **Iterate.** The payment buys 10 credits for that request: a new song version costs 3, an
+   instrumental 2, a lyrics rewrite 1 (provider defaults; providers can change them).
+
+If the render fails, the provider cancels the invoice and your payment goes back to your channel.
+
+## How Fiber is used
+
+- **Hold invoice, preimage = key.** The provider picks a random 32-byte key K and invoices for
+  `sha256(K)` without revealing K. Payment and key release are the same event.
+- **Your own node.** The payer is a real Fiber node: `@nervosnetwork/fiber-js` in the tab by
+  default, or your own `fnn` over JSON-RPC. The site never holds your funds or your keys.
+- **Direct channels.** One channel per provider, opened by your node, reused for later songs. No hub.
+- **Refund by cancel.** A failed render, or a GPU broker that stays unreachable for 60 s, makes the
+  provider call `cancel_invoice`. The held payment returns.
+
+See [docs/technical-breakdown.md](docs/technical-breakdown.md) for the sequence diagram, the
+encryption format and the bugs found on the live testnet.
+
+## What works and what is simulated
+
+Works, end to end, on CKB testnet (tx hashes in [docs/operating.md](docs/operating.md)):
+
+- idea → draft → provider → top-up → channel → hold-invoice payment → render → settle → decrypt →
+  a new version on credits, from the in-browser node;
+- the same purchase from a listener's own `fnn` over RPC, including resuming after a page reload;
+- the refund drill: the GPU broker is stopped mid-render, the provider cancels, the browser shows
+  "Render failed — your payment was returned".
+
+Simulated or limited:
+
+- **One machine.** Both providers ("Night Owl Studio", 20 CKB; "Loop Garage", 12 CKB) run on one
+  PC (driveThree, one Radeon RX 7900 XTX). Each has its own Fiber node, price and model list, but
+  they share one GPU queue.
+- **Testnet only.**
+- **The top-up is a convenience, not an on-ramp.** It sends 1,000 testnet CKB from a faucet wallet
+  Phill funds: once per node key, at most three per IP per 24 h.
+- **Free drafts are limited per browser session and per provider**, not per person.
+- **Bring-your-own node was proven only on the same machine.** Over the internet your `fnn` needs
+  to reach the provider's plain TCP P2P address, which is still a loopback address today.
+- **Registry discovery uses an allowlist of registrant locks**, not open discovery.
+  `TODO(Phill): registration tx hashes` (the registry cells are not registered on-chain yet; the
+  live site reads `site/providers.json`).
+- **Pay first.** You pay before the render. The hold invoice means a failed render refunds you,
+  but you are still trusting the provider to deliver a good song after it settles. Credits after
+  the first render run on the provider's honesty.
+
+## Versions
+
+- Fiber: `fnn` v0.11.0-rc2 (`b6f722f`, 2026-12-02); `@nervosnetwork/fiber-js` 0.11.0-rc2.
+  `TODO(Phill): re-check for a newer Fiber release before the demo and update this line.`
+- Text model: Ollama `qwen4:35b-a3b-q4_K_M`.
+- Song: YuE2-3B + YuE2-Vae (`yue2-infer` 0.1.5). Instrumental: Stable Audio 3 Medium.
+- GPU: ROCm 7.2 on gfx1100. See [docs/rocm-notes.md](docs/rocm-notes.md).
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `provider/` | Provider service (Python, FastAPI): hold invoices, encryption, settle/cancel, credits |
+| `broker/` | Single-GPU job queue with text (Ollama), YuE2 and Stable Audio 3 backends |
+| `web/` | Listener app (Vite, React): screens, browser and RPC Fiber nodes, in-browser decrypt |
+| `site/` | Site backend (Node, Hono): serves the app, provider list, registry reader, testnet top-up |
+| `ops/` | `fnn` configs, systemd user units, Cloudflare Tunnel config, provider configs |
+| `scripts/` | Model setup scripts, live-run drivers, provider registration CLI |
+
+## Running it
+
+Setup, units, ports and the live-run drivers are in [docs/operating.md](docs/operating.md).
+Model setup: `scripts/setup-yue2.sh` and `scripts/setup-sa3.sh` build fresh venvs for ROCm.
+`TODO(Phill): add a short "run your own provider" quick start if you want hosts to try it.`
+
+## Licences and credits
+
+Mucelent's code is new for this hackathon. Upstream code and model weights are listed in
+[docs/third-party.md](docs/third-party.md). YuE2 weights are CC BY-NC 4.0 (non-commercial).
+Stable Audio 3 is under the Stability AI Community License; see [NOTICE](NOTICE).
+Powered by Stability AI. `TODO(Phill): choose and add a licence for Mucelent's own code.`
+
+## AI use
+
+Claude (Anthropic) drafted the code under Phill's direction and review, and drafted these
+documents, and drove the scripted live testnet runs. Phill chose the product and made the
+design decisions recorded in the spec, funded the testnet wallets, approved each live spend,
+and rewrote the documents. Details in [docs/submission.md](docs/submission.md#ai-allowance-claim).
+`TODO(Phill): verify wording against the hackathon's AI-usage rule.`

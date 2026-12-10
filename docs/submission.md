@@ -1,0 +1,203 @@
+# Mucelent: hackathon submission
+
+> DRAFT — Phill to rewrite in his own voice before submitting.
+
+Entry for "Show Me the Use Case: Fiber Network Product Hackathon"
+(https://talk.nervos.org/t/show-me-the-use-case-fiber-network-product-hackathon-announcement/11371).
+Submitted through CKBoost. Deadline Fri 18 Dec 2026, 23:59 UTC.
+
+`TODO(Phill): check these headings against the CKBoost submission form and the announcement post; this draft follows the section list in the task brief, because no copy of the announcement is in the repo.`
+
+## Summary
+
+Mucelent turns a typed idea into a finished song. A local text model writes the lyrics and style
+for free. The listener picks a GPU provider and pays once over Fiber. The provider renders the
+song, encrypts it, and settles the payment. Settling reveals the preimage, and the preimage is the
+song's decryption key, so the listener's own Fiber node receives the key at the moment the
+provider is paid. If the render fails, the payment is returned.
+
+The listener's Fiber node runs in the browser tab. Nothing needs installing, and the site never
+holds the listener's funds or keys.
+
+## Hosted URL
+
+https://mucelent.wyltekindustries.com — `TODO(Phill): confirm live before submitting`
+
+The demo runs on CKB testnet. A "Top me up" button gives a new browser node 1,000 testnet CKB.
+
+## Audience and market
+
+- **Listeners:** hobby songwriters and content creators who want a song from an idea without a
+  monthly subscription. They pay per song, in small amounts, with no account.
+- **Providers:** people with a capable GPU that sits idle. They run the provider service with
+  their own Fiber node, set a price, and get paid per request.
+
+Subscription music generators charge a monthly fee for a credit allowance. Mucelent sells one
+request at a time and lets the payment itself unlock the result. A card payment cannot do that,
+because it cannot carry a decryption key.
+
+`TODO(Phill): add any market numbers you want to cite, with sources. None are included here.`
+
+## Product-market fit and how users are acquired
+
+Why Fiber fits: a song request is a small, one-off payment for compute, which is one of the
+hackathon's suggested themes. The hold invoice lets the provider take payment only by releasing
+the key, and lets it refund a failed render by cancelling.
+
+How users would be acquired, in order:
+
+1. **Free drafts as the hook.** Anyone can get lyrics for an idea without paying or signing up.
+   Paying is the step after they like the draft.
+2. **Shareable songs.** Each finished song is a file the listener owns and can post. A "made with
+   Mucelent" link on shared songs brings the next listener. `TODO(Phill): not built yet; decide if it belongs here or in the roadmap only.`
+3. **The CKB and Fiber community first.** People who already hold CKB and want to try Fiber with
+   something other than a transfer.
+4. **GPU owners as providers.** Every provider has a reason to bring listeners to its own listing.
+
+What would slow adoption, and has to be said: the first purchase from a provider includes a
+channel opening on-chain (about 1 to 2 minutes on testnet), and a real launch needs mainnet CKB,
+which most listeners do not hold.
+
+## How Fiber is used
+
+- **Hold invoice.** The provider calls `new_invoice` with a payment hash and no preimage. The
+  listener's payment is held in the channel until the provider settles or cancels.
+- **Preimage = key.** The preimage K is 32 random bytes. The song is encrypted with an AES-256-GCM
+  key derived from K by HKDF. Settling reveals K to the payer's node, which checks
+  `sha256(K)` against the payment hash and decrypts in the browser.
+- **Browser node.** `@nervosnetwork/fiber-js` 0.11.0-rc2 runs in the tab. It is funded by the
+  top-up, opens a channel directly to the chosen provider (no hub), and pays. A listener can use
+  their own `fnn` over JSON-RPC instead.
+- **Refunds.** A failed render, or a GPU broker unreachable for 60 s, makes the provider cancel the
+  invoice. The held payment returns to the listener's channel.
+- **Pay-first trade-off.** The listener pays before the render, so anonymous visitors cannot queue
+  unpaid work on the GPU. The hold invoice makes a failed render safe, and it makes the key release
+  depend on the payment. It does not stop a dishonest provider from settling and then serving
+  nothing useful. A render-first atomic unlock is on the roadmap.
+
+Full detail, with a sequence diagram: [technical-breakdown.md](technical-breakdown.md).
+
+## What works and what is simulated
+
+### Works (CKB testnet, real nodes, real app)
+
+Main run, in-browser node (2026-12-10/11, from [operating.md](operating.md)):
+
+| Step | Result |
+|---|---|
+| Top-up, 1,000 CKB via `/api/topup` | `0x534a81e45b1eec2af448d742be4c4827d04c32f17dfe4fd9b4edf1554f749dee` (block 23,343,235) |
+| Channel, 500 CKB, browser → Night Owl Studio | funding tx `0x0af52d93f17e536c006e4c9a9ec570a30b19b0f591bde4fd55fb705ad81f7cb4` (block 23,343,239) |
+| 20 CKB hold invoice, settled | payment hash `0xdf22d56eac918f084aacfb2a0cd2dfe9351baa6d6a30c3ac2c3831103baab265` |
+| Idea → unlocked song | 259 s, including a 108 s channel opening and a 90 s YuE2 song |
+| One new version on credits (10 → 7) | 93 s |
+
+The browser node reached the provider over the public `wss` address through the Cloudflare Tunnel.
+
+Failure drill (broker stopped mid-render, after the fix): the provider cancelled and the browser
+showed "Render failed — your payment was returned" 62 s later. Payment hash
+`0xfda97ae50e8b92506c3422392f13ad2886403192a7c466a6a5a9d8f89f263e36`, invoice `Cancelled`,
+no payment left held on the channel.
+
+Bring your own node (2026-12-11): top-up
+`0xdfb24bd88dea8e3a6750a2b7a9c35bc677b3a167ee9b096ef82f206a9ba2b4d2` (block 23,343,486), funding tx
+`0xfabc6b7406541a30f442eb958bd29f064370f46e2838388f4bddd26971e89c78` (block 23,343,529), payment
+hash `0x50bf6bfa0ce1b3a6bc1c5c1993e73fb6619c1118aff08654d455f5903c0dd41e`, settled. The page was
+reloaded 20 s into the render; the app resumed after reconnecting and the song unlocked.
+Idea → unlocked in 181 s.
+
+### Simulated or limited
+
+- **All providers run on one machine.** "Night Owl Studio" (20 CKB, songs) and "Loop Garage"
+  (12 CKB, songs and instrumentals) are separate processes on driveThree, one Radeon RX 7900 XTX.
+  Each has its own Fiber node, price and model list. They share one GPU queue, so they are not
+  independent operators.
+- **Testnet only.** No real money moves.
+- **The faucet top-up is a convenience, not a real on-ramp.** It sends 1,000 testnet CKB from a
+  wallet Phill funds, once per node key and at most three times per IP per 24 h. A real product
+  needs listeners to bring their own CKB.
+- **The free-draft quota is per browser session and per provider.** Three drafts each. A new
+  session or another provider gives more. It protects the GPU from casual overuse, not from a
+  determined user.
+- **Bring-your-own node was proven only locally.** Over the internet, a listener's `fnn` needs a
+  reachable plain TCP P2P address for the provider (it cannot dial `wss`). Today that address is
+  loopback. An https site calling a local `http://127.0.0.1` node may also be blocked by Chrome's
+  Private Network Access rules; that is untested.
+- **Registry discovery uses a configured lock allowlist, not open discovery.** The site only lists
+  registry cells under locks the operator has added to `REGISTRY_LOCKS`.
+- **The registry cells are not registered on-chain yet.** The live site reads `site/providers.json`.
+  `TODO(Phill): registration tx hashes`
+- **Pay first.** The listener pays upfront. The hold invoice makes that safe against a failed
+  render, not against a dishonest provider. Credits after the first render are not enforced.
+- **Public hostnames.** `TODO(Phill): confirm the site and provider hostnames are public and the phone-over-mobile-data run is done; operating.md still lists both as to do.`
+
+## Roadmap and go-to-market
+
+Roadmap, nearest first:
+
+1. **Registry type script.** Deploy one well-known type script for `MUCPROV1` cells, so the site can
+   find every provider with a single exact type search. That makes discovery open instead of
+   allowlisted.
+2. **Several machines, several operators.** Package the provider (service, `fnn`, broker, setup
+   scripts) so another GPU owner can run it, and get at least one provider running somewhere
+   other than driveThree.
+3. **Provider reputation.** Listener ratings tied to settled payment hashes, so only paying
+   listeners rate. Later, a provider deposit in the registry cell that can be lost for bad service.
+4. **Render first, then pay to unlock.** Once providers run on their own machines, render before
+   payment and use the hold invoice only for the unlock. That makes the exchange atomic for the
+   listener.
+5. **Mainnet.** Mainnet Fiber nodes, real CKB, no faucet, and a clear way for listeners to get CKB
+   into a browser node or connect a wallet.
+6. **Commercial models.** Move the default song model to one whose licence allows commercial use
+   (see below), and let providers declare the licence of each model they offer.
+7. Per-iteration micropayments and publishing finished songs to CKBFS.
+
+Go-to-market: start with the CKB community on testnet and then mainnet, with free drafts as the
+entry point and shared songs as the referral loop. Recruit providers from the same community,
+since they already run nodes. `TODO(Phill): add your own channels (posts, Discord, events).`
+
+## Licensing and market viability
+
+- **YuE2 (song model).** The YuE2-3B and YuE2-Vae weights are CC BY-NC 4.0, and the optional
+  RS-FTW-4.6B fine-tune is CC BY-NC-SA 4.0. NonCommercial means a provider cannot sell songs made
+  with these weights, and Mucelent cannot run a paid song service on them on mainnet. The testnet
+  demo moves no real value. A commercial launch has to use a different song model or get a
+  commercial licence from the rights holders.
+- **Stable Audio 3 (instrumental model).** Stability AI Community License. Free for research,
+  non-commercial use, and commercial use by an entity under US $1M annual revenue. It requires a
+  copy of the licence for users, the `NOTICE` file, and "Powered by Stability AI" shown on the
+  product. The app footer shows it. Outputs must follow Stability AI's Acceptable Use Policy.
+- **Gemma terms.** Stable Audio 3 bundles Google's T5Gemma text encoder, under the Gemma Terms of
+  Use. Its use restrictions apply to the hosted service, and the Notice line is in `NOTICE`.
+- **qwen4 (lyrics model).** `TODO(Phill): the qwen4 licence is not recorded in docs/third-party.md; check the model card and add it there and here.`
+- **Training data.** We do not know exactly what music the song models were trained on. Model
+  makers in this field face open questions about training on copyrighted recordings. A commercial
+  launch should prefer models with documented, licensed training data.
+- **Voice likeness.** A model can produce a voice that sounds like a real singer. A real product
+  needs terms that forbid imitating a named artist and a way to take down songs that do.
+- **Providers are responsible for their models.** Each provider chooses the models it runs and
+  must follow their licences. The registry and provider info should state the licence of each
+  model, so listeners know what they can do with the song.
+- **Ownership of output.** Under the Stability AI licence, generated outputs belong to the user who
+  made them, as far as the law allows. YuE2's licence restricts commercial use of the output.
+
+`TODO(Phill): decide whether this section should say which commercial song model you would move to.`
+
+## AI-allowance claim
+
+`TODO(Phill): verify wording against the hackathon's AI-usage rule.`
+
+- **Claude (Anthropic)** drafted the code under Phill's direction and review, wrote the tests,
+  drove the scripted live testnet runs, and drafted these documents.
+- **Phill** chose the idea and the product, made the design decisions recorded in the spec
+  (pay-first hold invoice with the preimage as the key, browser node by default with
+  bring-your-own node, one-machine simulation, all code written fresh), funded the testnet
+  wallets, approved each live spend, reviewed the work, rewrote every document in his own voice
+  and recorded the video.
+- Local AI models are part of the product: qwen4 writes lyrics, YuE2 and Stable Audio 3 make the audio.
+
+## Third-party code and models
+
+See [third-party.md](third-party.md) and [`NOTICE`](../NOTICE). In short: Fiber (`fnn` and
+`fiber-js` 0.11.0-rc2, MIT for fiber-js), YuE2 (`yue2-infer`, CC BY-NC 4.0 weights), Stable Audio 3
+(MIT code, Stability AI Community License weights, Gemma terms for the encoder), CCC, Ollama, and
+the npm and PyPI packages listed there. None of Phill's earlier projects were copied or imported.
