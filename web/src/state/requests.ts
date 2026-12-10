@@ -29,11 +29,15 @@ export class RequestsDb {
 
   async save(r: SavedRequest): Promise<void> {
     // Copy fields explicitly so stray properties (a key, a preimage) can never be persisted.
+    // One readwrite transaction: an id already marked done stays done.
+    const tx = this.db.transaction("requests", "readwrite");
+    const existing = await tx.store.get(r.requestId);
     const row: StoredRequest = {
       providerUrl: r.providerUrl, requestId: r.requestId, paymentHash: r.paymentHash,
-      invoice: r.invoice, createdAt: r.createdAt, done: false,
+      invoice: r.invoice, createdAt: r.createdAt, done: existing?.done ?? false,
     };
-    await this.db.put("requests", row);
+    await tx.store.put(row);
+    await tx.done;
   }
 
   async listOpen(): Promise<StoredRequest[]> {

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  FiberUnavailableError, NoCreditsError, NotSettledError, ProviderClient, ProviderHttpError,
+  BrokerUnavailableError, DraftFailedError, DraftLimitError, DraftTimeoutError, NotFoundError,
+  ProviderError, UnsupportedKindError, FiberUnavailableError, NoCreditsError, NotSettledError, ProviderClient, ProviderHttpError,
   ProviderProtocolError, QueueFullError, TooManyOpenError, getSessionId,
 } from "./provider";
 
@@ -162,6 +163,64 @@ describe("ProviderClient", () => {
     await vi.advanceTimersByTimeAsync(60_100);
     await q;
     expect(settled).toBe(true);
+  });
+});
+
+describe("typed errors for every provider reason", () => {
+  const table: [number, string, new (...a: never[]) => ProviderError][] = [
+    [400, "unsupported_kind", UnsupportedKindError],
+    [402, "no_credits", NoCreditsError],
+    [404, "not_found", NotFoundError],
+    [409, "not_settled", NotSettledError],
+    [429, "draft_limit", DraftLimitError],
+    [429, "too_many_open", TooManyOpenError],
+    [502, "broker_unavailable", BrokerUnavailableError],
+    [502, "draft_failed", DraftFailedError],
+    [502, "fiber_unavailable", FiberUnavailableError],
+    [503, "broker_unavailable", BrokerUnavailableError],
+    [503, "queue_full", QueueFullError],
+    [504, "draft_timeout", DraftTimeoutError],
+  ];
+  it.each(table)("%i %s", async (status, reason, cls) => {
+    mockFetch(json({ reason, queue_eta_s: 7 }, status));
+    const e = await new ProviderClient(BASE).getRequest("r1").catch((x) => x);
+    expect(e).toBeInstanceOf(cls);
+    expect(e).toBeInstanceOf(ProviderHttpError);
+    expect(e).toBeInstanceOf(ProviderError);
+    expect(e.status).toBe(status);
+    expect(e.reason).toBe(reason);
+  });
+
+  it("an unknown reason stays a plain ProviderHttpError", async () => {
+    mockFetch(json({ reason: "weird" }, 429));
+    const e = await new ProviderClient(BASE).info().catch((x) => x);
+    expect(e.constructor).toBe(ProviderHttpError);
+    expect(e.reason).toBe("weird");
+  });
+});
+
+describe("timeouts and cancellation", () => {
+  const hangingBody = () => {
+    const r = new Response("x");
+    vi.spyOn(r, "json").mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(r, "arrayBuffer").mockImplementation(() => new Promise(() => {}));
+    return r;
+  };
+  it("a body that never completes does not hang forever (json)", async () => {
+    vi.useFakeTimers();
+    mockFetch(hangingBody);
+    // the stalled body read must be cut off by the timeout
+    const p = new ProviderClient(BASE).info().then(() => "resolved", () => "rejected");
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(await Promise.race([p, Promise.resolve("pending")])).toBe("rejected");
+  });
+  it("a caller signal aborts the request", async () => {
+    vi.stubGlobal("fetch", (_u: unknown, init: RequestInit) =>
+      new Promise((_r, rej) => init.signal?.addEventListener("abort", () => rej(init.signal?.reason))));
+    const ctl = new AbortController();
+    const p = new ProviderClient(BASE).getRequest("r1", ctl.signal).catch((e) => e);
+    ctl.abort(new Error("unmounted"));
+    expect((await p).message).toBe("unmounted");
   });
 });
 

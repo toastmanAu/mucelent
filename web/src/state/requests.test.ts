@@ -54,13 +54,22 @@ describe("RequestsDb", () => {
     db.close();
   });
 
-  it("saving the same requestId again overwrites and reopens nothing done", async () => {
+  it("saving the same requestId again overwrites the record", async () => {
     const db = await RequestsDb.open(name);
     await db.save(entry("a", 1));
     await db.save(entry("a", 5));
     const l = await db.listOpen();
     expect(l).toHaveLength(1);
     expect(l[0]?.createdAt).toBe(5);
+    db.close();
+  });
+
+  it("save after markDone keeps the request done", async () => {
+    const db = await RequestsDb.open(name);
+    await db.save(entry("a", 1));
+    await db.markDone("a");
+    await db.save(entry("a", 2));
+    expect(await db.listOpen()).toEqual([]);
     db.close();
   });
 });

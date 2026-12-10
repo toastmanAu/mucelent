@@ -11,30 +11,35 @@ const SESSION_KEY = "mucelent.session";
 
 // ---- errors ------------------------------------------------------------------------
 
-export class ProviderProtocolError extends Error {
-  constructor(message: string) { super(message); this.name = "ProviderProtocolError"; }
+export class ProviderError extends Error {
+  constructor(message: string, readonly status: number, readonly reason: string | null) {
+    super(message);
+    this.name = new.target.name;
+  }
 }
-export class ProviderHttpError extends Error {
-  constructor(readonly status: number, readonly reason: string | null = null) {
-    super(`provider returned HTTP ${status}${reason ? ` (${reason})` : ""}`);
-    this.name = "ProviderHttpError";
+export class ProviderProtocolError extends ProviderError {
+  constructor(message: string) { super(message, 0, "protocol"); }
+}
+export class ProviderHttpError extends ProviderError {
+  constructor(status: number, reason: string | null = null) {
+    super(`provider returned HTTP ${status}${reason ? ` (${reason})` : ""}`, status, reason);
   }
 }
 export class QueueFullError extends ProviderHttpError {
-  constructor(readonly queueEtaS: number) { super(503, "queue_full"); this.name = "QueueFullError"; }
+  constructor(readonly queueEtaS: number) { super(503, "queue_full"); }
 }
-export class TooManyOpenError extends ProviderHttpError {
-  constructor() { super(429, "too_many_open"); this.name = "TooManyOpenError"; }
+export class TooManyOpenError extends ProviderHttpError { constructor() { super(429, "too_many_open"); } }
+export class FiberUnavailableError extends ProviderHttpError { constructor() { super(502, "fiber_unavailable"); } }
+export class NoCreditsError extends ProviderHttpError { constructor() { super(402, "no_credits"); } }
+export class NotSettledError extends ProviderHttpError { constructor() { super(409, "not_settled"); } }
+export class DraftLimitError extends ProviderHttpError { constructor() { super(429, "draft_limit"); } }
+export class DraftFailedError extends ProviderHttpError { constructor() { super(502, "draft_failed"); } }
+export class DraftTimeoutError extends ProviderHttpError { constructor() { super(504, "draft_timeout"); } }
+export class BrokerUnavailableError extends ProviderHttpError {
+  constructor(status = 502) { super(status, "broker_unavailable"); }
 }
-export class FiberUnavailableError extends ProviderHttpError {
-  constructor() { super(502, "fiber_unavailable"); this.name = "FiberUnavailableError"; }
-}
-export class NoCreditsError extends ProviderHttpError {
-  constructor() { super(402, "no_credits"); this.name = "NoCreditsError"; }
-}
-export class NotSettledError extends ProviderHttpError {
-  constructor() { super(409, "not_settled"); this.name = "NotSettledError"; }
-}
+export class UnsupportedKindError extends ProviderHttpError { constructor() { super(400, "unsupported_kind"); } }
+export class NotFoundError extends ProviderHttpError { constructor() { super(404, "not_found"); } }
 
 // ---- types (camelCase mirror of the provider's JSON) --------------------------------
 
@@ -194,84 +199,110 @@ export class ProviderClient {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
 
-  async info(): Promise<ProviderInfo> {
-    return parseInfo(await this.json("GET", "/info"));
+  async info(signal?: AbortSignal): Promise<ProviderInfo> {
+    return parseInfo(await this.json("GET", "/info", undefined, signal));
   }
 
-  async draft(idea: string, kind: Kind, session: string): Promise<Draft> {
-    const o = obj(await this.json("POST", "/drafts", { idea, kind, session }), "draft");
+  async draft(idea: string, kind: Kind, session: string, signal?: AbortSignal): Promise<Draft> {
+    const o = obj(await this.json("POST", "/drafts", { idea, kind, session }, signal), "draft");
     return { lyrics: str(o, "lyrics"), style: str(o, "style") };
   }
 
-  async createRequest(input: CreateRequestInput): Promise<CreatedRequest> {
-    const o = obj(await this.json("POST", "/requests", input), "created request");
+  async createRequest(input: CreateRequestInput, signal?: AbortSignal): Promise<CreatedRequest> {
+    const o = obj(await this.json("POST", "/requests", input, signal), "created request");
     return {
       id: str(o, "id"), invoiceAddress: str(o, "invoice_address"),
       paymentHash: str(o, "payment_hash"), amountShannons: num(o, "amount_shannons"),
     };
   }
 
-  async getRequest(id: string): Promise<RequestView> {
-    return parseRequestView(this.baseUrl, await this.json("GET", `/requests/${encodeURIComponent(id)}`));
+  async getRequest(id: string, signal?: AbortSignal): Promise<RequestView> {
+    return parseRequestView(this.baseUrl, await this.json("GET", `/requests/${encodeURIComponent(id)}`, undefined, signal));
   }
 
-  async iterate(id: string, action: Action, opts: IterateOptions = {}): Promise<IterateResult> {
+  async iterate(id: string, action: Action, opts: IterateOptions = {}, signal?: AbortSignal): Promise<IterateResult> {
     const body: Obj = { action };
     for (const k of ["lyrics", "style", "instruction"] as const) {
       if (opts[k] !== undefined) body[k] = opts[k];
     }
-    const o = obj(await this.json("POST", `/requests/${encodeURIComponent(id)}/iterations`, body), "iteration result");
+    const o = obj(await this.json("POST", `/requests/${encodeURIComponent(id)}/iterations`, body, signal), "iteration result");
     return { n: num(o, "n"), creditsLeft: num(o, "credits_left") };
   }
 
   /** Fetch a file the provider served (blob, preview, audio). `url` may be relative. */
-  async fetchBytes(url: string): Promise<Uint8Array> {
+  async fetchBytes(url: string, signal?: AbortSignal): Promise<Uint8Array> {
     const target = resolveUrl(this.baseUrl, url.startsWith("/") && !url.startsWith("//") ? `${this.baseUrl}${url}` : url);
-    const res = await this.fetchWithTimeout(target, { method: "GET" }, BYTES_TIMEOUT_MS);
-    if (!res.ok) throw new ProviderHttpError(res.status);
-    return new Uint8Array(await res.arrayBuffer());
+    return this.request(target, { method: "GET" }, BYTES_TIMEOUT_MS, signal, async (res) => {
+      if (!res.ok) throw new ProviderHttpError(res.status);
+      return new Uint8Array(await res.arrayBuffer());
+    });
   }
 
-  private async fetchWithTimeout(target: string, init: RequestInit, ms: number): Promise<Response> {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(new Error(`provider request timed out after ${ms} ms`)), ms);
+  /** Runs fetch + body read under one timeout (and the caller's signal, if any). */
+  private async request<T>(
+    target: string, init: RequestInit, ms: number, signal: AbortSignal | undefined,
+    read: (res: Response) => Promise<T>,
+  ): Promise<T> {
+    const timer = new AbortController();
+    const handle = setTimeout(
+      () => timer.abort(Object.assign(new Error(`provider request timed out after ${ms} ms`), { name: "TimeoutError" })), ms);
+    const sig = signal ? AbortSignal.any([timer.signal, signal]) : timer.signal;
+    // The same signal cuts off the body read too, even if the body stream ignores it.
+    const aborted = new Promise<never>((_, reject) => {
+      const fire = () => reject(sig.reason);
+      if (sig.aborted) fire(); else sig.addEventListener("abort", fire, { once: true });
+    });
+    aborted.catch(() => {});
     try {
-      return await fetch(target, { ...init, signal: ctl.signal });
+      return await Promise.race([
+        (async () => read(await fetch(target, { ...init, signal: sig })))(),
+        aborted,
+      ]);
     } finally {
-      clearTimeout(timer);
+      clearTimeout(handle);
     }
   }
 
-  private async json(method: "GET" | "POST", path: string, body?: unknown): Promise<unknown> {
+  private async json(method: "GET" | "POST", path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
     const init: RequestInit = { method };
     if (body !== undefined) {
       init.headers = { "content-type": "application/json" };
       init.body = JSON.stringify(body);
     }
-    const res = await this.fetchWithTimeout(`${this.baseUrl}${path}`, init, REQUEST_TIMEOUT_MS);
-    let parsed: unknown;
-    let parseFailed = false;
-    try {
-      parsed = await res.json();
-    } catch {
-      parseFailed = true;
-    }
-    if (!res.ok) throw this.httpError(res.status, parseFailed ? null : parsed);
-    if (parseFailed) throw new ProviderProtocolError("response is not valid JSON");
-    return parsed;
+    return this.request(`${this.baseUrl}${path}`, init, REQUEST_TIMEOUT_MS, signal, async (res) => {
+      let parsed: unknown;
+      let parseFailed = false;
+      try {
+        parsed = await res.json();
+      } catch {
+        parseFailed = true;
+      }
+      if (!res.ok) throw this.httpError(res.status, parseFailed ? null : parsed);
+      if (parseFailed) throw new ProviderProtocolError("response is not valid JSON");
+      return parsed;
+    });
   }
 
   private httpError(status: number, body: unknown): ProviderHttpError {
     const o = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Obj) : {};
     const reason = typeof o["reason"] === "string" ? o["reason"] : null;
-    if (status === 503 && reason === "queue_full") {
-      const eta = o["queue_eta_s"];
-      return new QueueFullError(typeof eta === "number" && Number.isFinite(eta) ? eta : 0);
+    switch (`${status} ${reason}`) {
+      case "503 queue_full": {
+        const eta = o["queue_eta_s"];
+        return new QueueFullError(typeof eta === "number" && Number.isFinite(eta) ? eta : 0);
+      }
+      case "429 too_many_open": return new TooManyOpenError();
+      case "429 draft_limit": return new DraftLimitError();
+      case "502 fiber_unavailable": return new FiberUnavailableError();
+      case "502 draft_failed": return new DraftFailedError();
+      case "504 draft_timeout": return new DraftTimeoutError();
+      case "502 broker_unavailable":
+      case "503 broker_unavailable": return new BrokerUnavailableError(status);
+      case "402 no_credits": return new NoCreditsError();
+      case "409 not_settled": return new NotSettledError();
+      case "400 unsupported_kind": return new UnsupportedKindError();
+      case "404 not_found": return new NotFoundError();
+      default: return new ProviderHttpError(status, reason);
     }
-    if (status === 429 && reason === "too_many_open") return new TooManyOpenError();
-    if (status === 502 && reason === "fiber_unavailable") return new FiberUnavailableError();
-    if (status === 402 && reason === "no_credits") return new NoCreditsError();
-    if (status === 409 && reason === "not_settled") return new NotSettledError();
-    return new ProviderHttpError(status, reason);
   }
 }
