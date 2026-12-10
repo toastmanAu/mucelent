@@ -1,0 +1,8 @@
+{
+  "payment_hash": "0x8ed11bcac66b1b340278a6e495e6118d29187588244652d411e1aceac7262b69",
+  "payment_preimage": "0x97fec8e55423569c2110315b665090cf93a1fef0fedad213042c99ac9ca74dc8",
+  "status": "Success",
+  "created_at": "0x1a2602a4279",
+  "last_updated_at": "0x1a2602a566f",
+  "fee": "0x0"
+}

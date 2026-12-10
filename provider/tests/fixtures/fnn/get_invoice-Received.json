@@ -1,0 +1,34 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "invoice_address": "fibt20000000001p6qhaqvpmhkgfw0pnm6vhrrp5qatfvwxgprny0pvv2ttsndf4acqezful3zseeq0glxhdwrzr2jcy4eltp2radvmvjs498d5j90wcq7stvslw0jjdc55ft2fhtfqxsvu6fny64t29yr6ulx043xp8cxwpctl4ft76pwshs9q3jekkfz5y8x6rqmjutyksjwvwamec34jqevpusvnzytnw2k2sds6s7wr976afrcnf6tu57a7fnkslhh8uc6qr4wessl8eysq9ycz4epm0e42ujk6u8uk24mdyyhydk36mz8jc9upr0xwe83xm6pxvp752gqvms4zwmchkmgmmjwdn4pjqt3zdpjxnseqeskgefz0d4cqa00frh",
+    "invoice": {
+      "currency": "Fibt",
+      "amount": "0x77359400",
+      "signature": "050418021519011b0f19150a1c12161a1c071c160a151b0d040417040d16111a1b02071218051c01030f060e190711061b1a01060c011e140a08000c1b1015020e1b1817161b081b1b120e0d13150112000b11020d01120613101900191016081909020f0d151800",
+      "data": {
+        "timestamp": "0x1a2602d61ee",
+        "payment_hash": "0xa1a1d59a5502ab33bfa0becd51e11ffed91b3b42877d959a5da479f40346ec41",
+        "attrs": [
+          {
+            "description": "mucelent spike hold invoice"
+          },
+          {
+            "expiry_time": "0xe10"
+          },
+          {
+            "final_htlc_minimum_expiry_delta": "0x927c00"
+          },
+          {
+            "hash_algorithm": "sha256"
+          },
+          {
+            "payee_public_key": "03d49ff2f3e8162aa69cf53ea00042db8dd680b330a8cf02f389e00b95c990be53"
+          }
+        ]
+      }
+    },
+    "status": "Received"
+  }
+}

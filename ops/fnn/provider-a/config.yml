@@ -27,9 +27,9 @@ fiber:
   chain: testnet
   # WebSocket listener: fnn re-uses the TCP port for WS (/ip4/0.0.0.0/tcp/8240/ws) when this is true (default).
   reuse_port_for_websocket: true
-  # Auto-accept inbound channels with >= 100 CKB funding from the peer; we contribute 61 CKB.
+  # Auto-accept inbound channels with >= 100 CKB funding from the peer; we contribute 100 CKB (must be >= the min above, else auto-accept fails: funding amount should be >= min).
   open_channel_auto_accept_min_ckb_funding_amount: 10000000000
-  auto_accept_channel_ckb_funding_amount: 6100000000
+  auto_accept_channel_ckb_funding_amount: 10000000000
 
   ## SOCKS5 proxy settings
   ## Uncomment to route all outbound P2P connections through a SOCKS5 proxy (e.g. Tor).

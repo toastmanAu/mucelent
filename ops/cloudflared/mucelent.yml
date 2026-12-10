@@ -1,0 +1,11 @@
+# Mucelent tunnel. ALWAYS run with an explicit --config; ~/.cloudflared/config.yml belongs to another project:
+#   cloudflared --config /home/phill/mucelent/ops/cloudflared/mucelent.yml tunnel run 25e3e197-2510-4caa-9061-e54b042f66e5
+# Only the fnn P2P/ws ports are exposed, never the RPC ports (8250/8251).
+tunnel: 25e3e197-2510-4caa-9061-e54b042f66e5
+credentials-file: /home/phill/.cloudflared/25e3e197-2510-4caa-9061-e54b042f66e5.json
+ingress:
+  - hostname: mucelent-a-ws.wyltekindustries.com
+    service: http://127.0.0.1:8240
+  - hostname: mucelent-b-ws.wyltekindustries.com
+    service: http://127.0.0.1:8241
+  - service: http_status:404

@@ -1,0 +1,8 @@
+{
+  "payment_hash": "0xe8f9976c3c10b69bdb4985bf02330a3a423a5cd523b5f6cabc17117e3e187b66",
+  "status": "Failed",
+  "created_at": "0x1a2602a991f",
+  "last_updated_at": "0x1a2602a9e85",
+  "failed_error": "InvoiceCancelled",
+  "fee": "0x0"
+}
