@@ -16,7 +16,7 @@ and the song unlocks the moment the provider is paid.
 
 1. **Idea.** You type something like "sad country song about my dog".
 2. **Draft.** A local text model (`qwen4:35b-a3b`, on Ollama) writes lyrics and a style. Drafts
-   are free: three per browser session, per provider. You can edit them.
+   are free: six an hour per IP address, per provider. You can edit them.
 3. **Provider.** You pick a GPU provider. Each one shows its price, its models and its credit table.
    A song is rendered with YuE2 (vocals); an instrumental with Stable Audio 3.
 4. **Wallet.** A Fiber node starts in your browser tab. A testnet top-up button funds it, and it
@@ -60,8 +60,8 @@ Simulated or limited:
   they share one GPU queue.
 - **Testnet only.**
 - **The top-up is a convenience, not an on-ramp.** It sends 1,000 testnet CKB from a faucet wallet
-  Phill funds: once per node key, at most three per IP per 24 h.
-- **Free drafts are limited per browser session and per provider**, not per person.
+  Phill funds: once per node key and per address, at most three per IP and 40 in total per 24 h.
+- **Free drafts are limited per IP address and per provider** (six an hour), not per person.
 - **Bring-your-own node was proven only on the same machine.** Over the internet your `fnn` needs
   to reach the provider's plain TCP P2P address, which is still a loopback address today.
 - **Registry discovery uses an allowlist of registrant locks**, not open discovery.

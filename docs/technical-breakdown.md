@@ -163,9 +163,10 @@ Each fix was written test-first.
 
 ## Tests
 
-At the last recorded runs: provider 97, web 195 (unit) plus Playwright e2e with a fake provider and
-fake node, site 103. Broker and backend tests are in `broker/tests`.
-`TODO(Phill): re-run every suite and update these counts before submitting.`
+Re-run 2026-12-11: provider 109 (pytest), broker 135 (pytest; 3 GPU tests deselected by default),
+site 115 (vitest, plus `tsc --noEmit`), web 203 (vitest, plus `tsc`) and 9 Playwright e2e against a fake
+provider and fake node (2 more screenshot specs run with `MUCELENT_SCREENS=<dir>`). Broker and backend
+tests are in `broker/tests`.
 
 ## Third-party code
 

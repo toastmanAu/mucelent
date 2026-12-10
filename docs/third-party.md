@@ -37,6 +37,15 @@ testnet hackathon demo.
 The weights themselves are not in the repository; they stay in `/data/huggingface-cache` and
 `/data/hf-models`.
 
+## Text model (drafts)
+
+| What | Source | Licence | How Mucelent uses it |
+|---|---|---|---|
+| qwen4 35B-A3B, Q4_K_M (`qwen4:35b-a3b-q4_K_M`) | Ollama library model, pulled into the local Ollama on driveThree | **Apache License 2.0**, "Copyright 2026 Alibaba Cloud", as printed by `ollama show qwen4:35b-a3b-q4_K_M --license` on 2026-12-11 | Writes the draft lyrics and style through the broker's text backend (Ollama HTTP API on 127.0.0.1). Weights are not in the repository and are not redistributed. |
+
+Apache 2.0 allows commercial use; redistributing the weights would need the licence text and any
+NOTICE kept with them. Mucelent only calls the model locally.
+
 ## Stable Audio 3 instrumental backend (Task 10)
 
 | What | Source | Licence | How Mucelent uses it |

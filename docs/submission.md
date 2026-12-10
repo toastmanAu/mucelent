@@ -113,11 +113,13 @@ Idea → unlocked in 181 s.
   independent operators.
 - **Testnet only.** No real money moves.
 - **The faucet top-up is a convenience, not a real on-ramp.** It sends 1,000 testnet CKB from a
-  wallet Phill funds, once per node key and at most three times per IP per 24 h. A real product
+  wallet Phill funds: once per node key and once per address, ever; at most three per IP per 24 h
+  (IPv6 counted per /48); and at most 40 in total per 24 h (`FAUCET_DAILY_CAP`). A real product
   needs listeners to bring their own CKB.
-- **The free-draft quota is per browser session and per provider.** Three drafts each. A new
-  session or another provider gives more. It protects the GPU from casual overuse, not from a
-  determined user.
+- **Free drafts are limited per IP address and per provider.** Six an hour each (IPv6 counted per
+  /48), at most two unpaid invoices open per IP, and drafts are refused while the GPU queue is
+  busy. Failed and timed-out drafts are not counted. Many addresses still get more; it protects the
+  GPU from casual overuse, not from a determined user.
 - **Bring-your-own node was proven only locally.** Over the internet, a listener's `fnn` needs a
   reachable plain TCP P2P address for the provider (it cannot dial `wss`). Today that address is
   loopback. An https site calling a local `http://127.0.0.1` node may also be blocked by Chrome's
@@ -168,7 +170,9 @@ since they already run nodes. `TODO(Phill): add your own channels (posts, Discor
   product. The app footer shows it. Outputs must follow Stability AI's Acceptable Use Policy.
 - **Gemma terms.** Stable Audio 3 bundles Google's T5Gemma text encoder, under the Gemma Terms of
   Use. Its use restrictions apply to the hosted service, and the Notice line is in `NOTICE`.
-- **qwen4 (lyrics model).** `TODO(Phill): the qwen4 licence is not recorded in docs/third-party.md; check the model card and add it there and here.`
+- **qwen4 (lyrics model).** Apache License 2.0 (Copyright 2026 Alibaba Cloud), read from the
+  installed model with `ollama show qwen4:35b-a3b-q4_K_M --license`. It allows commercial use; the
+  weights are only called locally, not redistributed.
 - **Training data.** We do not know exactly what music the song models were trained on. Model
   makers in this field face open questions about training on copyrighted recordings. A commercial
   launch should prefer models with documented, licensed training data.

@@ -217,8 +217,10 @@ site/node_modules/.bin/tsx scripts/register-provider.ts \
 site/node_modules/.bin/tsx scripts/register-provider.ts --provider-url http://127.0.0.1:8500 --key-file /path/to/plain.key
 ```
 
-The record comes from the provider's `/info` (`id`, `fnn_pubkey`; the url from `/info.public_url`
-or `/info.url` if present, else `--provider-url`). Re-running consumes the signer's existing
+The record comes from the provider's `/info` (`id`, `fnn_pubkey`, and the url from
+`/info.public_url`, which the provider now publishes; else `/info.url`, else `--provider-url`). The url
+must be https on a public host: a loopback, private or http url is refused before anything is signed,
+so today's `http://127.0.0.1:850x` cannot be registered until the public step. Re-running consumes the signer's existing
 MUCPROV1 cell with the same id, so it replaces instead of piling up. Which cells to consume comes
 from the indexer, so the guard re-reads each one from its proven source tx and refuses unless that
 data is a MUCPROV1 record for the same id. Fee rate 1200 shannons/KB; a
@@ -320,8 +322,27 @@ used that channel.
 - fnn and cloudflared log to their files (`append:`), not the journal.
 - The site unit pins `/home/phill/.nvm/versions/node/v22.22.0/bin/node`; a node upgrade needs the unit edited.
 - `web/dist` is not rebuilt by any unit: run `npm run build` in `web/` after web changes.
-- Provider render jobs live in memory; a provider restart re-renders anything in flight.
-- A browser draft aborted before the fix still used up one of the session's three free drafts.
+- Provider render jobs live in memory; a provider restart re-renders a first render in flight.
+- Free drafts: six per IP per hour per provider (IPv6 per /48), at most two unpaid invoices per IP, plus
+  the global open-invoice cap; `503 busy` when more than two lyrics jobs are queued or the queue ETA is
+  over half of `max_queue_eta_s`. The IP is the socket peer, or `CF-Connecting-IP` only when the peer is
+  loopback (cloudflared); uvicorn runs with `proxy_headers=False`. Quotas live in memory and reset on a
+  provider restart. The broker runs paid jobs ahead of lyrics, but a lyrics job waiting over 120 s goes
+  first.
+- Faucet: once per node pubkey and once per recipient lock, ever; three per IP (IPv6 per /48) and
+  `FAUCET_DAILY_CAP` (default 40) in total per rolling 24 h; refusals are 429 with the public faucet link.
+- fnn P2P listens on `0.0.0.0:8240/8241` (tcp and `/ws`) on purpose, so peers can reach it, which also
+  exposes it to the LAN. It only speaks the Fiber protocol (authenticated, encrypted sessions); RPC stays on
+  127.0.0.1. On an untrusted network firewall 8240/8241 to the tunnel and the peers you expect.
+- Later versions (credits) whose render was in flight during a provider restart are marked failed and
+  refunded on start (persisted `iterations.failed`, refunded once).
+- Parked from the final review, not fixed: offline providers vanish from the list instead of showing an
+  "Offline" badge (M-2); a row saved but never paid (reload between save and send) reads "awaiting
+  payment" for up to 10 minutes, then "cancelled", with no funds at risk (M-7); text-model loads and model
+  swaps are not in the queue ETA, so ETAs are optimistic when drafts and renders interleave (M-10).
+- The no-key screen cannot restore an exported key backup: `BrowserNode.importKey` has no UI yet.
+- `Content-Security-Policy` is sent on every response (see `site/src/server.ts`); a new external origin the
+  page fetches from must be https/wss or it is blocked.
 - A new channel shows the provider at 0 CKB local balance. That is expected: the 100 CKB the provider
   auto-contributes is exactly its channel reserve (its shutdown cell's occupied capacity plus the
   minimum shutdown fee, fnn `fee.rs`), so none of it is spendable. It comes back on close. Receiving
