@@ -138,3 +138,48 @@ async def test_finished_jobs_dropped_after_retention(tmp_path, started):
     now[0] += 2
     with pytest.raises(KeyError):
         q.status(a)
+
+
+class _Clock:
+    def __init__(self, t: float = 1000.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+async def test_paid_kinds_run_ahead_of_queued_lyrics(tmp_path, started):
+    q, rec = make(tmp_path)
+    ids = [q.submit("lyrics", {}), q.submit("song", {}), q.submit("lyrics", {}),
+           q.submit("instrumental", {})]
+    started(q)
+    await drain(q, ids)
+    runs = [c for c in rec.calls if c.endswith(".run")]
+    assert runs == ["song.run", "instrumental.run", "lyrics.run", "lyrics.run"]
+
+
+async def test_queue_position_and_eta_follow_run_order(tmp_path):
+    q, _ = make(tmp_path, song={"typical_s": 100}, lyrics={"typical_s": 10})
+    lyr = q.submit("lyrics", {})
+    song = q.submit("song", {})
+    assert q.status(song).queue_position == 1 and q.status(song).eta_s == 100
+    assert q.status(lyr).queue_position == 2 and q.status(lyr).eta_s == 110
+    assert q.eta_s() == 110
+
+
+async def test_aged_lyrics_job_is_not_starved(tmp_path):
+    clock = _Clock()
+    q, _ = make(tmp_path, clock=clock)
+    lyr = q.submit("lyrics", {})
+    clock.t += JobQueue.LYRICS_MAX_WAIT_S - 1
+    q.submit("song", {})
+    assert q.status(lyr).queue_position == 2
+    clock.t += 1  # waited LYRICS_MAX_WAIT_S: it goes next, ahead of newer paid work
+    assert q.status(lyr).queue_position == 1
+
+
+def test_queued_counts_by_kind(tmp_path):
+    q, _ = make(tmp_path)
+    for k in ("lyrics", "lyrics", "song"):
+        q.submit(k, {})
+    assert q.queued_by_kind() == {"lyrics": 2, "song": 1}

@@ -56,6 +56,6 @@ def create_app(backends: dict[str, Backend], work_dir: Path) -> FastAPI:
 
     @app.get("/eta")
     async def eta() -> dict:
-        return {"eta_s": queue.eta_s()}
+        return {"eta_s": queue.eta_s(), "queued": queue.queued_by_kind()}
 
     return app

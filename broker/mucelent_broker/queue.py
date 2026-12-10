@@ -15,6 +15,8 @@ log = logging.getLogger(__name__)
 JobState = Literal["queued", "running", "done", "failed"]
 ERROR_MAX = 500
 RETENTION_S = 3600.0
+# Free/cheap text jobs; paid renders (song, instrumental) run ahead of them.
+LOW_PRIORITY_KINDS = frozenset({"lyrics"})
 
 
 class Backend(Protocol):
@@ -41,6 +43,7 @@ class _Job:
     kind: str
     params: dict
     seq: int
+    submitted_at: float = 0.0
     state: JobState = "queued"
     result_path: str | None = None
     error: str | None = None
@@ -48,6 +51,10 @@ class _Job:
 
 
 class JobQueue:
+    # A lyrics job that has waited this long goes next, ahead of newer paid work, so a stream
+    # of paid renders can never starve it (a paid lyrics iteration rides on this kind too).
+    LYRICS_MAX_WAIT_S = 120.0
+
     def __init__(self, backends: dict[str, Backend], work_dir: Path,
                  retention_s: float = RETENTION_S,
                  clock: Callable[[], float] = time.monotonic):
@@ -66,7 +73,7 @@ class JobQueue:
         if kind not in self._backends:
             raise ValueError(f"unknown job kind: {kind!r}")
         self._purge()
-        job = _Job(uuid.uuid4().hex, kind, params, next(self._seq))
+        job = _Job(uuid.uuid4().hex, kind, params, next(self._seq), self._clock())
         self._jobs[job.id] = job
         self._queued.append(job)
         self._wake.set()
@@ -76,7 +83,7 @@ class JobQueue:
         self._purge()
         job = self._jobs[job_id]  # KeyError if unknown or expired
         if job.state == "queued":
-            ahead = self._queued.index(job)
+            ahead = self._run_order().index(job)
             return JobStatus("queued", ahead + 1, self._eta_through(job), None, None)
         if job.state == "running":
             return JobStatus("running", 0, self._typical(job), None, None)
@@ -89,12 +96,35 @@ class JobQueue:
             total += self._typical(self._running)
         return total
 
+    def queued_by_kind(self) -> dict[str, int]:
+        """How many jobs of each kind are waiting (not running)."""
+        counts: dict[str, int] = {}
+        for j in self._queued:
+            counts[j.kind] = counts.get(j.kind, 0) + 1
+        return counts
+
+    def _run_order(self) -> list[_Job]:
+        """Queued jobs in the order the worker will take them, as of now.
+
+        Aged low-priority jobs first (FIFO), then paid kinds (FIFO), then the rest (FIFO).
+        """
+        now = self._clock()
+        aged, paid, low = [], [], []
+        for j in self._queued:
+            if j.kind not in LOW_PRIORITY_KINDS:
+                paid.append(j)
+            elif now - j.submitted_at >= self.LYRICS_MAX_WAIT_S:
+                aged.append(j)
+            else:
+                low.append(j)
+        return aged + paid + low
+
     def _typical(self, job: _Job) -> int:
         return int(self._backends[job.kind].typical_s)
 
     def _eta_through(self, job: _Job) -> int:
         total = self._typical(self._running) if self._running else 0
-        for j in self._queued:
+        for j in self._run_order():
             total += self._typical(j)
             if j is job:
                 break
@@ -112,7 +142,8 @@ class JobQueue:
             while not self._queued:
                 self._wake.clear()
                 await self._wake.wait()
-            job = self._queued.pop(0)
+            job = self._run_order()[0]
+            self._queued.remove(job)
             job.state = "running"
             self._running = job
             try:

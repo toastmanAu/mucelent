@@ -36,7 +36,7 @@ async def test_http_contract_end_to_end(tmp_path):
             assert r.status_code == 404
 
             eta = (await c.get("/eta")).json()
-            assert eta == {"eta_s": 0}
+            assert eta == {"eta_s": 0, "queued": {}}
 
 
 async def test_unknown_kind_is_422(tmp_path):
@@ -57,4 +57,6 @@ async def test_eta_counts_queued_jobs(tmp_path):
                                  base_url="http://t") as c:
         for _ in range(2):
             await c.post("/jobs", json={"kind": "song", "params": {}})
-        assert (await c.get("/eta")).json() == {"eta_s": 10}
+        assert (await c.get("/eta")).json() == {"eta_s": 10, "queued": {"song": 2}}
+        await c.post("/jobs", json={"kind": "lyrics", "params": {}})
+        assert (await c.get("/eta")).json()["queued"] == {"song": 2, "lyrics": 1}
