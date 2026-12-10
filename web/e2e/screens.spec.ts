@@ -84,7 +84,7 @@ for (const width of [1280, 360]) {
         await expect(page.getByRole("heading", { name: "Rendering your song" })).toBeVisible();
       }
       await page.reload();
-      await expect(page.getByRole("heading", { name: "Songs in progress" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Your songs" })).toBeVisible();
       await shot("11-resume");
 
       // Queue full: the provider card is disabled.

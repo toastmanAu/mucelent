@@ -52,7 +52,7 @@ describe("unavailable", () => {
 });
 
 describe("startScreen", () => {
-  const row = (id: string) => ({ providerUrl: "https://p", requestId: id, paymentHash: H, invoice: "inv", createdAt: 1, done: false, paidVia: "browser" as const, byoUrl: null });
+  const row = (id: string) => ({ providerUrl: "https://p", requestId: id, paymentHash: H, invoice: "inv", createdAt: 1, done: false, unlocked: false, paidVia: "browser" as const, byoUrl: null });
   it("starts fresh, resumes one, or lists several", () => {
     expect(startScreen([])).toEqual({ kind: "idea" });
     expect(startScreen([row("a")])).toEqual({ kind: "job", job: { providerUrl: "https://p", requestId: "a", paymentHash: H, paidVia: "browser", byoUrl: null } });
@@ -60,6 +60,12 @@ describe("startScreen", () => {
     expect(byo.kind === "job" && byo.job).toMatchObject({ paidVia: "byo", byoUrl: "http://127.0.0.1:8227" });
     const s = startScreen([row("a"), row("b")]);
     expect(s.kind === "resume" && s.jobs.map((j) => j.requestId)).toEqual(["a", "b"]);
+  });
+  it("an unlocked song never auto-opens: the app starts on the Your songs list", () => {
+    const s = startScreen([{ ...row("a"), unlocked: true }]);
+    expect(s.kind === "resume" && s.jobs.map((j) => j.requestId)).toEqual(["a"]);
+    const several = startScreen([{ ...row("a"), unlocked: true }, row("b")]);
+    expect(several.kind).toBe("resume");
   });
   it("never carries the invoice or anything else into a job", () => {
     const s = startScreen([{ ...row("a"), preimage: "0xsecret" } as never]);

@@ -30,6 +30,19 @@ describe("RequestsDb", () => {
     db.close();
   });
 
+  it("an unlocked song stays open (it has credits left); markUnlocked survives a re-save", async () => {
+    const db = await RequestsDb.open(name);
+    await db.save(entry("a", 1));
+    await db.markUnlocked("a");
+    await db.save(entry("a", 1));
+    const [row] = await db.listOpen();
+    expect(row).toMatchObject({ requestId: "a", unlocked: true, done: false });
+    await db.markDone("a"); // an explicit Remove
+    expect(await db.listOpen()).toEqual([]);
+    await expect(db.markUnlocked("nope")).resolves.toBeUndefined();
+    db.close();
+  });
+
   it("markDone on an unknown id is a no-op", async () => {
     const db = await RequestsDb.open(name);
     await expect(db.markDone("nope")).resolves.toBeUndefined();
@@ -41,7 +54,7 @@ describe("RequestsDb", () => {
     await a.save(entry("a", 1));
     a.close();
     const b = await RequestsDb.open(name);
-    expect(await b.listOpen()).toEqual([{ ...entry("a", 1), done: false }]);
+    expect(await b.listOpen()).toEqual([{ ...entry("a", 1), done: false, unlocked: false }]);
     b.close();
   });
 
@@ -50,7 +63,7 @@ describe("RequestsDb", () => {
     await db.save({ ...entry("a", 1), paidVia: "byo", byoUrl: "http://127.0.0.1:8227", token: "biscuit", preimage: "0xdead", k: "0xbeef" } as never);
     const [e] = await db.listOpen();
     expect(Object.keys(e ?? {}).sort()).toEqual(
-      ["byoUrl", "createdAt", "done", "invoice", "paidVia", "paymentHash", "providerUrl", "requestId"]);
+      ["byoUrl", "createdAt", "done", "invoice", "paidVia", "paymentHash", "providerUrl", "requestId", "unlocked"]);
     expect(e).toMatchObject({ paidVia: "byo", byoUrl: "http://127.0.0.1:8227" });
     expect(JSON.stringify(e)).not.toMatch(/biscuit|dead|beef/);
     db.close();

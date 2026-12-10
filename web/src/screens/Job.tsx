@@ -79,7 +79,11 @@ export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POL
   const iterating = useRef(false);
 
   const phase = jobPhase(view, key);
-  const done = phase === "refunded" || (phase === "unlocked" && fullSrc !== null);
+  // A row closes only when there is nothing left to come back for: the money came back, or our
+  // node reports a key that doesn't match (contact the provider; nothing to unlock). An unlocked
+  // song stays: its credits buy more versions, and a reload re-unlocks it from the node.
+  const closed = phase === "refunded" || phase === "bad_key";
+  const unlockedHere = phase === "unlocked" && fullSrc !== null;
 
   // Costs: from the directory, else from the provider itself (resumed with the provider unlisted).
   useEffect(() => {
@@ -174,10 +178,12 @@ export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POL
     }
   }, [client, view, iterSrc, toUrl, lifetime]);
 
-  // Finished (unlocked, or refunded): no longer resumed on the next visit.
   useEffect(() => {
-    if (done) void db?.markDone(job.requestId).catch(() => {});
-  }, [done, db, job.requestId]);
+    if (closed) void db?.markDone(job.requestId).catch(() => {});
+  }, [closed, db, job.requestId]);
+  useEffect(() => {
+    if (unlockedHere) void db?.markUnlocked(job.requestId).catch(() => {});
+  }, [unlockedHere, db, job.requestId]);
 
   const iterate = async (action: IterAction, instruction?: string, retried = false): Promise<void> => {
     if (iterating.current || !view || !costs || !affordable(costs, view.creditsLeft, action, exhausted)) return;

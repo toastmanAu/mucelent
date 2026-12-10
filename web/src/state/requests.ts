@@ -1,8 +1,10 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 
 /**
- * Pending/open requests, so a reload can resume watching a paid invoice.
- * Never put K (the preimage) here: it is learned only after settle and handled by the unlock code.
+ * The listener's paid requests, so a reload can resume watching a paid invoice and an unlocked
+ * song (and its remaining credits) stays reachable. A row closes (done) only on a refund, a bad
+ * key or an explicit Remove. Never put K (the preimage) here: on every visit it is asked of the
+ * paying node again, which persists its payments.
  */
 export type PaidVia = "browser" | "byo";
 
@@ -17,7 +19,11 @@ export interface SavedRequest {
   /** The BYO node's RPC URL, never its token. Null for the browser node. */
   byoUrl: string | null;
 }
-export interface StoredRequest extends SavedRequest { done: boolean }
+export interface StoredRequest extends SavedRequest {
+  done: boolean;
+  /** The song was unlocked once: the app starts on the "Your songs" list instead of opening it. */
+  unlocked: boolean;
+}
 
 interface Schema extends DBSchema {
   requests: { key: string; value: StoredRequest };
@@ -44,6 +50,7 @@ export class RequestsDb {
       invoice: r.invoice, createdAt: r.createdAt, paidVia,
       byoUrl: paidVia === "byo" && typeof r.byoUrl === "string" ? r.byoUrl : null,
       done: existing?.done ?? false,
+      unlocked: existing?.unlocked === true,
     };
     await tx.store.put(row);
     await tx.done;
@@ -53,14 +60,27 @@ export class RequestsDb {
     const all = await this.db.getAll("requests");
     // Rows from before paidVia existed were all paid by the browser node.
     return all.filter((r) => !r.done)
-      .map((r) => ({ ...r, paidVia: r.paidVia === "byo" ? "byo" as const : "browser" as const, byoUrl: r.byoUrl ?? null }))
+      .map((r) => ({
+        ...r, paidVia: r.paidVia === "byo" ? "byo" as const : "browser" as const, byoUrl: r.byoUrl ?? null,
+        unlocked: r.unlocked === true,
+      }))
       .sort((a, b) => b.createdAt - a.createdAt);
   }
 
+  /** Close a row: a refund, a bad key, or the listener's explicit Remove. */
   async markDone(requestId: string): Promise<void> {
+    await this.patch(requestId, { done: true });
+  }
+
+  /** The song was unlocked: it stays open (credits may be left), but no longer auto-opens. */
+  async markUnlocked(requestId: string): Promise<void> {
+    await this.patch(requestId, { unlocked: true });
+  }
+
+  private async patch(requestId: string, change: Partial<Pick<StoredRequest, "done" | "unlocked">>): Promise<void> {
     const tx = this.db.transaction("requests", "readwrite");
     const row = await tx.store.get(requestId);
-    if (row) await tx.store.put({ ...row, done: true });
+    if (row) await tx.store.put({ ...row, ...change });
     await tx.done;
   }
 

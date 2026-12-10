@@ -65,14 +65,17 @@ export type Screen =
   | { kind: "job"; job: Job }
   | { kind: "resume"; jobs: Job[] };
 
-/** Where the app starts: the one open request, a list of them, or a fresh idea (ruling 4). */
+/**
+ * Where the app starts: a fresh idea, the one song still in progress, or else the "Your songs"
+ * list (several rows, or any already-unlocked song: those never auto-open).
+ */
 export function startScreen(open: StoredRequest[]): Screen {
   const jobs = open.map((r): Job => ({
     providerUrl: r.providerUrl, requestId: r.requestId, paymentHash: r.paymentHash,
     paidVia: r.paidVia === "byo" ? "byo" : "browser", byoUrl: r.paidVia === "byo" ? r.byoUrl ?? null : null,
   }));
   if (jobs.length === 0) return { kind: "idea" };
-  if (jobs.length === 1) return { kind: "job", job: jobs[0]! };
+  if (jobs.length === 1 && open[0]!.unlocked !== true) return { kind: "job", job: jobs[0]! };
   return { kind: "resume", jobs };
 }
 

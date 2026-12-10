@@ -126,3 +126,48 @@ test("no credits shows message and disables actions", async ({ page, net }) => {
   await expect(page.getByRole("button", { name: /^New version/ })).toBeDisabled();
   await expect(page.getByRole("button", { name: /^Rewrite lyrics/ })).toBeDisabled();
 });
+
+test("an unlocked song and its credits survive a reload, and a new version still works", async ({ page, net }) => {
+  await open(page, net);
+  await toPay(page);
+  await payAndWaitForRender(page);
+  await net.complete("alpha", 0);
+  await expectUnlocked(page);
+  await page.getByRole("button", { name: /^New version/ }).click();
+  await expect(page.getByText("7 credits left")).toBeVisible();
+  await expect(page.getByTestId("iteration-1-audio")).toHaveAttribute("src", /^blob:/);
+
+  await page.reload();
+  // The app starts on the list, not inside the old song.
+  await expect(page.getByRole("heading", { name: "Your songs" })).toBeVisible();
+  await expect(page.getByText("Unlocked · 7 credits left")).toBeVisible();
+  await page.getByRole("button", { name: /Night Owl Studio/ }).click();
+  await expectUnlocked(page); // re-unlocked through the node's persisted payment
+  await expect(page.getByText("7 credits left")).toBeVisible();
+  await expect(page.getByTestId("iteration-1-audio")).toHaveAttribute("src", /^blob:/);
+  await page.getByRole("button", { name: /^New version/ }).click();
+  await expect(page.getByText("4 credits left")).toBeVisible();
+  await expect(page.getByTestId("iteration-2-audio")).toHaveAttribute("src", /^blob:/);
+});
+
+test("starting a new song strands nothing; Remove asks first", async ({ page, net }) => {
+  await open(page, net);
+  await toPay(page);
+  await payAndWaitForRender(page);
+  await net.complete("alpha", 0);
+  await expectUnlocked(page);
+  await page.getByRole("button", { name: "Start a new song" }).click();
+  await expect(page.getByLabel("Your idea")).toBeVisible();
+  await page.getByRole("button", { name: "Your songs (1)" }).click();
+  await expect(page.getByText("Unlocked · 10 credits left")).toBeVisible();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByText(/Remove this song from this browser\?/)).toBeVisible();
+  await page.getByRole("button", { name: "Keep it" }).click();
+  await expect(page.getByText("Unlocked · 10 credits left")).toBeVisible();
+  await page.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("button", { name: "Yes, remove" }).click();
+  await expect(page.getByLabel("Your idea")).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("Your idea")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Your songs/ })).toHaveCount(0);
+});

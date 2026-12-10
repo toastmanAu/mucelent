@@ -56,6 +56,8 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb, createRpcNode }: 
   const [draftLimited, setDraftLimited] = useState<ReadonlySet<string>>(() => new Set());
   // The node that paid the job on screen, in this page session (null after a reload: JobGate decides).
   const [jobNode, setJobNode] = useState<ListenerNode | null>(null);
+  // How many songs "Your songs" lists (open rows), refreshed on every screen change.
+  const [songCount, setSongCount] = useState(0);
 
   // The provider directory.
   useEffect(() => {
@@ -83,6 +85,20 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb, createRpcNode }: 
       .catch(() => { if (live) setScreen({ kind: "idea" }); }); // no storage: the flow still works, without resume
     return () => { live = false; opened?.close(); };
   }, [openDb]);
+
+  useEffect(() => {
+    if (!db) return;
+    let live = true;
+    db.listOpen().then((rows) => { if (live) setSongCount(rows.length); }, () => {});
+    return () => { live = false; };
+  }, [db, screen]);
+
+  const showSongs = useCallback(async () => {
+    if (!db) return;
+    const s = startScreen(await db.listOpen().catch(() => []));
+    setJobNode(null);
+    setScreen(s.kind === "job" ? { kind: "resume", jobs: [s.job] } : s);
+  }, [db]);
 
   const entries = directory.status === "ok" ? directory.entries : [];
   const drafter = useMemo(() => draftProvider(entries, kind, draftLimited), [entries, kind, draftLimited]);
@@ -155,13 +171,30 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb, createRpcNode }: 
           />
         );
       case "resume":
-        return <Resume jobs={screen.jobs} entries={entries} onOpen={(job) => { setJobNode(null); setScreen({ kind: "job", job }); }} onNewSong={newSong} />;
+        return (
+          <Resume
+            jobs={screen.jobs} entries={entries} onNewSong={newSong}
+            onOpen={(job) => { setJobNode(null); setScreen({ kind: "job", job }); }}
+            onRemove={(job) => {
+              void (async () => {
+                await db?.markDone(job.requestId).catch(() => {});
+                const left = screen.jobs.filter((j) => j.requestId !== job.requestId);
+                setScreen(left.length === 0 ? { kind: "idea" } : { kind: "resume", jobs: left });
+              })();
+            }}
+          />
+        );
     }
   };
 
   return (
     <div className="shell">
-      <header className="header"><h1 className="brand">Mucelent</h1></header>
+      <header className="header">
+        <h1 className="brand">Mucelent</h1>
+        {songCount > 0 && screen?.kind !== "resume" && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void showSongs()}>{`Your songs (${songCount})`}</button>
+        )}
+      </header>
       <main className="main"><div className="flow">{view()}</div></main>
       <Footer />
     </div>
