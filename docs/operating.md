@@ -199,6 +199,63 @@ Timings (driver clock, run 2; the top-up was in run 1):
 open request) with the URL prefilled (`http://127.0.0.1:8252/`) and the token field empty (never
 stored). Connect -> the job screen picked up the render on the listener node and unlocked.
 
+## On-chain provider registry (`REGISTRY=1`, Task 19)
+
+A provider can announce itself with a CKB testnet cell instead of an entry in `site/providers.json`.
+
+**Cell format.** Output data = `utf8("MUCPROV1") ‖ utf8(JSON{"id","url","fnn_pubkey"})` (keys in that
+order, nothing else), at most 512 bytes; lock = the provider's own lock; no type script; capacity =
+CCC's `occupiedSize` (200 CKB for a 139-byte record under a secp256k1 lock). `id` is
+`[a-z0-9-]{1,64}`, `url` is http(s) without credentials, `fnn_pubkey` is a 33-byte compressed key.
+
+**Register.** The key file must be a plaintext hex key; fnn's own `ckb/key` is encrypted on first
+start and is refused. Never decrypt fnn keys for this.
+
+```bash
+site/node_modules/.bin/tsx scripts/register-provider.ts \
+  --provider-url http://127.0.0.1:8500 --key-file /path/to/plain.key --dry-run   # prints size, fee, capacity
+site/node_modules/.bin/tsx scripts/register-provider.ts --provider-url http://127.0.0.1:8500 --key-file /path/to/plain.key
+```
+
+The record comes from the provider's `/info` (`id`, `fnn_pubkey`; the url from `/info.public_url`
+or `/info.url` if present, else `--provider-url`). Re-running consumes the signer's existing
+MUCPROV1 cell with the same id, so it replaces instead of piling up. Fee rate 1200 shannons/KB; a
+pre-broadcast guard re-reads every input from its source tx (hash must match the out point) and
+refuses a fee of 0.01 CKB or more.
+
+**Site.** `REGISTRY=1` makes `/api/providers` read the registry: indexer `get_cells` with
+`filter.output_data` prefix `0x4d554350524f5631` (`output_data_filter_mode: "prefix"`), newest
+first, at most 10 pages, never resending the terminal `"0x"` cursor. Malformed cells are skipped;
+on a duplicate id the newest block wins. Each entry carries `registry: {id, lock_hash,
+block_number}` so it is visible who registered it. The result is cached 60 s. If the registry
+read fails, `/api/providers` answers from `providers.json` (that failure is also cached 60 s).
+`REGISTRY_ALLOW_LOOPBACK=1` is for local runs only. The production unit stays on `providers.json`.
+
+**Trust model (accepted for this phase).** Anyone can create a MUCPROV1 cell, for any id.
+The site does not trust the registry more than `providers.json`:
+- the browser already treats provider `/info` as untrusted; payment safety comes from the
+  invoice hash/amount checks, not from the listing;
+- an online provider whose `/info.fnn_pubkey` differs from its registry cell's `fnn_pubkey` is
+  dropped (a cell cannot borrow another provider's reputation through its url);
+- at most 20 entries are polled, through the same `/info` path as `providers.json` (2 s timeout,
+  `online` flag, redirects refused);
+- **SSRF:** a registry url can point anywhere, including this host's internal services. With
+  `REGISTRY=1` only http(s) urls are fetched, and a url whose host is (or resolves to) a
+  loopback, private (10/8, 172.16/12, 192.168/16, 100.64/10 incl. the tailnet), link-local
+  (169.254/16 incl. cloud metadata, fe80::/10), ULA, multicast or unspecified address is refused.
+  Loopback is allowed only with `REGISTRY_ALLOW_LOOPBACK=1`. Residual risk: the check resolves
+  the name, then `fetch` resolves it again, so a DNS-rebinding host can still slip through. A
+  real deployment needs a pinned-address fetch or an egress proxy.
+
+**Known limit: the indexer scan.** The indexer needs a script in every search key, so the site
+searches the secp256k1 lock code with an empty args prefix: only secp-locked registrations are
+found, and the node scans every secp cell for the data prefix. On 2026-12-11 that query hit the
+indexer's 10 s timeout (`-1200 Indexer request timeout`) on testnet.ckb.dev, testnet.ckbapp.dev
+and the 192.168.68.134 node. A one-byte args prefix answered in 1.5 s, and an exact lock with the
+same data filter is fast. So on public testnet `REGISTRY=1` currently falls back to
+`providers.json`. Discovery needs a cheap index key: a well-known registry type script, or a
+fixed list of registrant locks.
+
 ## Reboot check
 
 `systemctl --user is-enabled` reports all seven units `enabled`; Linger is on. Stopping and starting all

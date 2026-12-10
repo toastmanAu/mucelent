@@ -9,6 +9,10 @@ export interface Config {
   dbPath: string;
   webDist: string;
   providersFile: string;
+  /** REGISTRY=1: list providers from the on-chain MUCPROV1 registry (providers.json is the fallback). */
+  registry: boolean;
+  /** REGISTRY_ALLOW_LOOPBACK=1: let registry urls point at loopback (local runs only). */
+  registryAllowLoopback: boolean;
 }
 
 /** A startup configuration problem. Its message never contains a secret value. */
@@ -42,5 +46,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     dbPath: env.LIMITS_DB?.trim() || join(siteDir, "data", "limits.sqlite"),
     webDist: env.WEB_DIST?.trim() || resolve(siteDir, "..", "web", "dist"),
     providersFile: env.PROVIDERS_FILE?.trim() || join(siteDir, "providers.json"),
+    registry: env.REGISTRY?.trim() === "1",
+    registryAllowLoopback: env.REGISTRY_ALLOW_LOOPBACK?.trim() === "1",
   };
 }

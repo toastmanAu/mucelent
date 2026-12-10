@@ -3,6 +3,7 @@ import { serve } from "@hono/node-server";
 import { ConfigError, loadConfig, type Config } from "./config.js";
 import { LimitStore } from "./limits.js";
 import { ProviderDirectory, loadProviderUrls } from "./providers.js";
+import { RegistryDirectory } from "./registry.js";
 import { createApp } from "./server.js";
 import { createFaucet } from "./topup.js";
 
@@ -38,16 +39,25 @@ const providerUrls = (() => {
   }
 })();
 
+const fileProviders = new ProviderDirectory(providerUrls);
+const providers = cfg.registry
+  ? new RegistryDirectory(client, fileProviders, {
+      allowLoopback: cfg.registryAllowLoopback,
+      log: (line) => console.error(`mucelent-site: ${line}`),
+    })
+  : fileProviders;
+
 const app = createApp({
   faucet: createFaucet(signer),
   limits: new LimitStore(cfg.dbPath),
-  providers: new ProviderDirectory(providerUrls),
+  providers,
   client,
   webDist: cfg.webDist,
   secrets: [cfg.faucetPrivkey],
 });
 
 const faucetAddress = await signer.getRecommendedAddress();
+if (cfg.registry) void providers.list().catch(() => undefined); // warm the 60 s registry cache
 serve({ fetch: app.fetch, port: cfg.port, hostname: cfg.host }, (info) => {
-  console.log(`mucelent-site listening on http://${cfg.host}:${info.port} (faucet ${faucetAddress})`);
+  console.log(`mucelent-site listening on http://${cfg.host}:${info.port} (faucet ${faucetAddress}, providers from ${cfg.registry ? "chain registry" : "providers.json"})`);
 });

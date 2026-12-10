@@ -1,0 +1,336 @@
+import { ccc } from "@ckb-ccc/core";
+import { lookup as dnsLookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
+import { ProviderDirectory, type ProviderEntry, type ProviderSource } from "./providers.js";
+import { normalizeNodePubkey } from "./topup.js";
+
+/** ASCII "MUCPROV1": the first 8 bytes of every registry cell's output data. */
+export const REGISTRY_PREFIX = "MUCPROV1";
+export const REGISTRY_PREFIX_HEX = "0x4d554350524f5631";
+/** Whole output data (prefix + JSON), in bytes. Encoding refuses more; parsing skips more. */
+export const MAX_REGISTRY_DATA_BYTES = 512;
+export const MAX_REGISTRY_PAGES = 10;
+export const REGISTRY_PAGE_SIZE = 100;
+/** At most this many registry entries get their `/info` polled. */
+export const MAX_REGISTRY_ENTRIES = 20;
+export const REGISTRY_CACHE_MS = 60_000;
+
+/**
+ * The search key's lock: testnet secp256k1_blake160_sighash_all with an EMPTY args prefix, i.e.
+ * every cell under that lock code. The indexer requires a script in every search key, so
+ * registrations under other lock codes are not found. See docs/operating.md for the cost.
+ */
+export const SECP256K1_TESTNET_LOCK_PREFIX = {
+  code_hash: "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8",
+  hash_type: "type",
+  args: "0x",
+} as const;
+
+export interface RegistryRecord {
+  id: string;
+  url: string;
+  fnn_pubkey: string;
+}
+
+export interface RegistryEntry extends RegistryRecord {
+  /** Hash of the lock that owns the cell: who registered it. */
+  lock_hash: string;
+  block_number: number;
+  out_point: { tx_hash: string; index: string };
+}
+
+/** The subset of CCC's JSON-RPC requestor that the registry needs (raw snake_case JSON). */
+export interface RawRpc {
+  request(method: string, params: unknown[]): Promise<unknown>;
+}
+
+const ID_RE = /^[a-z0-9-]{1,64}$/;
+const RECORD_KEYS = ["id", "url", "fnn_pubkey"] as const;
+
+function normalizeUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  let u: URL;
+  try {
+    u = new URL(value);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  if (u.username || u.password) return null;
+  return value.replace(/\/+$/, "");
+}
+
+/** Validates and normalizes a record, or returns null. Shared by the encoder and the parser. */
+export function validateRecord(value: unknown): RegistryRecord | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const keys = Object.keys(value);
+  if (keys.length !== RECORD_KEYS.length || !RECORD_KEYS.every((k) => keys.includes(k))) return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.id !== "string" || !ID_RE.test(v.id)) return null;
+  const url = normalizeUrl(v.url);
+  const fnn_pubkey = normalizeNodePubkey(v.fnn_pubkey);
+  if (!url || !fnn_pubkey) return null;
+  return { id: v.id, url, fnn_pubkey };
+}
+
+/** `utf8("MUCPROV1") ‖ utf8(JSON{id, url, fnn_pubkey})`, keys in that order. Throws if invalid or > 512 B. */
+export function encodeRegistryData(record: RegistryRecord): ccc.Hex {
+  const r = validateRecord(record);
+  if (!r) throw new Error("invalid registry record (id, url or fnn_pubkey)");
+  const text = REGISTRY_PREFIX + JSON.stringify({ id: r.id, url: r.url, fnn_pubkey: r.fnn_pubkey });
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length > MAX_REGISTRY_DATA_BYTES) {
+    throw new Error(`registry data is ${bytes.length} bytes, over the ${MAX_REGISTRY_DATA_BYTES}-byte cap`);
+  }
+  return ccc.hexFrom(bytes);
+}
+
+/** Parses registry output data, or returns null for anything malformed. */
+export function decodeRegistryData(dataHex: unknown): RegistryRecord | null {
+  if (typeof dataHex !== "string" || !/^0x([0-9a-fA-F]{2})*$/.test(dataHex)) return null;
+  if ((dataHex.length - 2) / 2 > MAX_REGISTRY_DATA_BYTES) return null;
+  if (!dataHex.toLowerCase().startsWith(REGISTRY_PREFIX_HEX)) return null;
+  let parsed: unknown;
+  try {
+    const body = new TextDecoder("utf-8", { fatal: true }).decode(ccc.bytesFrom(dataHex).subarray(REGISTRY_PREFIX.length));
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  return validateRecord(parsed);
+}
+
+function rawLockHash(lock: unknown): string | null {
+  if (lock === null || typeof lock !== "object") return null;
+  const l = lock as Record<string, unknown>;
+  try {
+    return ccc.Script.from({
+      codeHash: l.code_hash as ccc.HexLike,
+      hashType: l.hash_type as ccc.HashTypeLike,
+      args: l.args as ccc.HexLike,
+    }).hash();
+  } catch {
+    return null;
+  }
+}
+
+function parseObject(obj: unknown): { entry: RegistryEntry; order: [bigint, bigint, bigint] } | null {
+  if (obj === null || typeof obj !== "object") return null;
+  const o = obj as Record<string, unknown>;
+  const output = o.output as Record<string, unknown> | undefined;
+  const outPoint = o.out_point as Record<string, unknown> | undefined;
+  if (!output || !outPoint) return null;
+  if (output.type !== null && output.type !== undefined) return null; // registry cells carry no type
+  const record = decodeRegistryData(o.output_data);
+  const lock_hash = rawLockHash(output.lock);
+  if (!record || !lock_hash) return null;
+  try {
+    const block = BigInt(o.block_number as string);
+    const txIndex = BigInt((o.tx_index as string | undefined) ?? "0x0");
+    const index = BigInt(outPoint.index as string);
+    if (typeof outPoint.tx_hash !== "string" || !/^0x[0-9a-f]{64}$/.test(outPoint.tx_hash)) return null;
+    return {
+      entry: {
+        ...record,
+        lock_hash,
+        block_number: Number(block),
+        out_point: { tx_hash: outPoint.tx_hash, index: outPoint.index as string },
+      },
+      order: [block, txIndex, index],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function newer(a: [bigint, bigint, bigint], b: [bigint, bigint, bigint]): boolean {
+  for (let i = 0; i < 3; i++) if (a[i]! !== b[i]!) return a[i]! > b[i]!;
+  return false;
+}
+
+/**
+ * Every MUCPROV1 cell the indexer knows (secp256k1 locks only), newest first, one entry per id
+ * (the newest block wins). At most 10 pages are read; malformed cells are skipped. Throws when
+ * the indexer fails, so the caller can fall back.
+ */
+export async function fetchRegistry(
+  client: { requestor: RawRpc },
+  opts: { lock?: { code_hash: string; hash_type: string; args: string } } = {},
+): Promise<RegistryEntry[]> {
+  const searchKey = {
+    script: opts.lock ?? SECP256K1_TESTNET_LOCK_PREFIX,
+    script_type: "lock",
+    script_search_mode: "prefix",
+    filter: { output_data: REGISTRY_PREFIX_HEX, output_data_filter_mode: "prefix" },
+    with_data: true,
+  };
+  const best = new Map<string, { entry: RegistryEntry; order: [bigint, bigint, bigint] }>();
+  let after: string | undefined;
+  for (let page = 0; page < MAX_REGISTRY_PAGES; page++) {
+    const params: unknown[] = [searchKey, "desc", `0x${REGISTRY_PAGE_SIZE.toString(16)}`];
+    if (after !== undefined) params.push(after);
+    const res = (await client.requestor.request("get_cells", params)) as
+      | { objects?: unknown; last_cursor?: unknown }
+      | null
+      | undefined;
+    if (!res || !Array.isArray(res.objects)) throw new Error("indexer get_cells: malformed response");
+    if (res.objects.length === 0) break; // exhausted
+    for (const obj of res.objects) {
+      const parsed = parseObject(obj);
+      if (!parsed) continue;
+      const prev = best.get(parsed.entry.id);
+      if (!prev || newer(parsed.order, prev.order)) best.set(parsed.entry.id, parsed);
+    }
+    const cursor = res.last_cursor;
+    // A real node answers "0x" on an exhausted scan, and get_cells(after: "0x") returns nothing
+    // forever. Never pass it back.
+    if (typeof cursor !== "string" || cursor === "0x" || cursor === "") break;
+    after = cursor;
+  }
+  return [...best.values()]
+    .sort((a, b) => (newer(a.order, b.order) ? -1 : newer(b.order, a.order) ? 1 : 0))
+    .map((p) => p.entry);
+}
+
+// --- SSRF guard -------------------------------------------------------------------------------
+
+const PRIVATE = new BlockList();
+for (const [net, prefix] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["169.254.0.0", 16], ["172.16.0.0", 12],
+  ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4],
+] as const) PRIVATE.addSubnet(net, prefix, "ipv4");
+for (const [net, prefix] of [
+  ["::", 128], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8], ["64:ff9b::", 96],
+] as const) PRIVATE.addSubnet(net, prefix, "ipv6");
+const LOOPBACK = new BlockList();
+LOOPBACK.addSubnet("127.0.0.0", 8, "ipv4");
+LOOPBACK.addAddress("::1", "ipv6");
+
+type AddrClass = "public" | "loopback" | "private";
+
+export function classifyAddress(addr: string): AddrClass {
+  let a = addr.replace(/^\[|\]$/g, "");
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(a);
+  if (mapped) a = mapped[1]!;
+  const family = isIP(a);
+  if (family === 0) return "private"; // not an address: refuse
+  const type = family === 4 ? "ipv4" : "ipv6";
+  if (LOOPBACK.check(a, type)) return "loopback";
+  if (PRIVATE.check(a, type)) return "private";
+  return "public";
+}
+
+export type Lookup = (host: string) => Promise<string[]>;
+const defaultLookup: Lookup = async (host) => (await dnsLookup(host, { all: true })).map((r) => r.address);
+
+/**
+ * Whether a registry url may be fetched: http(s) only, and its host (an IP literal, or every
+ * address its name resolves to) must not be loopback, private, link-local or otherwise
+ * non-public. Loopback is allowed only with `allowLoopback` (local runs).
+ */
+export async function isFetchableRegistryUrl(
+  url: string,
+  opts: { allowLoopback: boolean; lookup?: Lookup },
+): Promise<boolean> {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+  if (u.username || u.password) return false;
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  let addrs: string[];
+  if (isIP(host)) addrs = [host];
+  else if (host === "localhost" || host.endsWith(".localhost")) addrs = ["127.0.0.1"];
+  else {
+    try {
+      addrs = await (opts.lookup ?? defaultLookup)(host);
+    } catch {
+      return false;
+    }
+  }
+  if (addrs.length === 0) return false;
+  return addrs.every((a) => {
+    const c = classifyAddress(a);
+    return c === "public" || (c === "loopback" && opts.allowLoopback);
+  });
+}
+
+// --- provider source --------------------------------------------------------------------------
+
+export interface RegistryDirectoryOpts {
+  allowLoopback: boolean;
+  lookup?: Lookup;
+  now?: () => number;
+  timeoutMs?: number;
+  log?: (line: string) => void;
+  fetchRegistry?: () => Promise<RegistryEntry[]>;
+}
+
+/**
+ * `/api/providers` from the chain. The registry is re-read at most every 60 s (a failure is
+ * cached as "use the fallback" for the same 60 s); at most 20 entries with a fetchable url are
+ * polled through ProviderDirectory, and an online provider whose `/info.fnn_pubkey` differs from
+ * its registry cell is dropped. If the registry read throws, the fallback source answers.
+ */
+export class RegistryDirectory implements ProviderSource {
+  private state: { at: number; entries: RegistryEntry[] | null; dir: ProviderDirectory | null } | undefined;
+  private inflight: Promise<void> | undefined;
+  private readonly now: () => number;
+
+  constructor(
+    private readonly client: { requestor: RawRpc },
+    private readonly fallback: ProviderSource,
+    private readonly opts: RegistryDirectoryOpts,
+  ) {
+    this.now = opts.now ?? Date.now;
+  }
+
+  async list(): Promise<ProviderEntry[]> {
+    if (!this.state || this.now() - this.state.at >= REGISTRY_CACHE_MS) {
+      this.inflight ??= this.refresh().finally(() => {
+        this.inflight = undefined;
+      });
+      await this.inflight;
+    }
+    const { entries, dir } = this.state!;
+    if (entries === null || dir === null) return this.fallback.list();
+    const byUrl = new Map(entries.map((e) => [e.url, e]));
+    const listed = await dir.list();
+    const out: ProviderEntry[] = [];
+    for (const p of listed) {
+      const reg = byUrl.get(p.url);
+      if (!reg) continue;
+      if (p.online && normalizeNodePubkey(p.fnn_pubkey) !== reg.fnn_pubkey) continue; // impostor /info
+      out.push({ ...p, registry: { id: reg.id, lock_hash: reg.lock_hash, block_number: reg.block_number } });
+    }
+    return out;
+  }
+
+  private async refresh(): Promise<void> {
+    let entries: RegistryEntry[];
+    try {
+      entries = await (this.opts.fetchRegistry ?? (() => fetchRegistry(this.client)))();
+    } catch (e) {
+      this.opts.log?.(`registry read failed, using providers.json: ${e instanceof Error ? e.message : String(e)}`);
+      this.state = { at: this.now(), entries: null, dir: null };
+      return;
+    }
+    const kept: RegistryEntry[] = [];
+    const seen = new Set<string>();
+    for (const e of entries) {
+      if (kept.length >= MAX_REGISTRY_ENTRIES) break;
+      if (seen.has(e.url)) continue; // two ids on one url: the newer one keeps it
+      if (!(await isFetchableRegistryUrl(e.url, this.opts))) continue;
+      seen.add(e.url);
+      kept.push(e);
+    }
+    this.state = {
+      at: this.now(),
+      entries: kept,
+      dir: new ProviderDirectory(kept.map((e) => e.url), { now: this.opts.now, timeoutMs: this.opts.timeoutMs }),
+    };
+  }
+}
