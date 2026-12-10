@@ -4,6 +4,7 @@ from mucelent_provider import crypto
 from mucelent_provider.store import (
     IllegalTransition,
     NoCredits,
+    NotFound,
     NotSettled,
     Store,
 )
@@ -103,3 +104,29 @@ def test_key_persists_across_store_reopen(tmp_path):
     got = s2.get(r.id)
     assert got.payment_hash == crypto.payment_hash(k)
     assert k.hex() not in repr(got) and k.hex() not in repr(s2)
+
+
+def test_key_never_leaks_in_repr_or_errors(tmp_path):
+    s = Store(tmp_path / "leak.db")
+    k = bytes.fromhex("ab" * 32)
+    r = _mk(s)
+    s.set_key(r.id, k)
+    texts = [repr(s.get(r.id)), repr(s), str(s.get(r.id))]
+
+    def msg(fn, exc):
+        with pytest.raises(exc) as ei:
+            fn()
+        return f"{ei.value!s} {ei.value!r}"
+
+    texts.append(msg(lambda: s.transition(r.id, "settled"), IllegalTransition))
+    texts.append(msg(lambda: s.spend(r.id, "song"), NotSettled))
+    texts.append(msg(lambda: s.get("missing"), NotFound))
+    texts.append(msg(lambda: s.key("missing"), NotFound))
+    _settle_from_invoiced = ["paid_held", "rendering", "ready", "settled"]
+    for st in _settle_from_invoiced:
+        s.transition(r.id, st)
+    for _ in range(3):
+        s.spend(r.id, "song")
+    texts.append(msg(lambda: s.spend(r.id, "song"), NoCredits))
+    for t in texts:
+        assert k.hex() not in t and repr(k) not in t and str(list(k)) not in t

@@ -3,24 +3,35 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+DEFAULT_ALLOWANCE = 10
+DEFAULT_COSTS: dict[str, int] = {"song": 3, "instrumental": 2, "lyrics": 1}
 
 
 class ProviderConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     name: str
     public_url: str
     fnn_rpc_url: str
     fnn_ws_addr: str
     price_shannons: int
-    allowance: int = 10
-    costs: dict[str, int] = Field(
-        default_factory=lambda: {"song": 3, "instrumental": 2, "lyrics": 1}
-    )
+    allowance: int = Field(default=DEFAULT_ALLOWANCE, gt=0)
+    costs: dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_COSTS))
     kinds: list[Literal["song", "instrumental"]]
     max_queue_eta_s: int = 1800
     broker_url: str
     data_dir: str
+
+    @field_validator("costs")
+    @classmethod
+    def _merge_costs(cls, v: dict[str, int]) -> dict[str, int]:
+        # A partial override is merged onto the defaults, never replaces them.
+        if any(c <= 0 for c in v.values()):
+            raise ValueError("costs must be positive")
+        return {**DEFAULT_COSTS, **v}
 
     @classmethod
     def load(cls, path: str | Path) -> "ProviderConfig":

@@ -12,10 +12,9 @@ from pathlib import Path
 from typing import Literal
 
 from . import crypto
+from .config import DEFAULT_ALLOWANCE, DEFAULT_COSTS
 
 State = Literal["invoiced", "paid_held", "rendering", "ready", "settled", "cancelled", "expired"]
-
-DEFAULT_COSTS = {"song": 3, "instrumental": 2, "lyrics": 1}
 
 _ALLOWED: dict[str, tuple[str, ...]] = {
     "invoiced": ("paid_held", "expired", "cancelled"),
@@ -78,7 +77,7 @@ _COLS = "id, idea, kind, lyrics, style, state, payment_hash, credits_left, creat
 
 
 class Store:
-    def __init__(self, path, *, allowance: int = 10, costs: dict[str, int] | None = None):
+    def __init__(self, path, *, allowance: int = DEFAULT_ALLOWANCE, costs: dict[str, int] | None = None):
         self._allowance = allowance
         self._costs = dict(DEFAULT_COSTS if costs is None else costs)
         self._lock = threading.Lock()
