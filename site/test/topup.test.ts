@@ -6,6 +6,7 @@ import {
   Mutex,
   PreBroadcastError,
   TOPUP_SHANNONS,
+  UncertainBroadcastError,
   checkTopupTx,
   createFaucet,
   normalizeNodePubkey,
@@ -119,6 +120,19 @@ describe("createFaucet (CCC build against an in-memory chain)", () => {
   });
 });
 
+describe("createFaucet: the node's answer is checked against the signed tx", () => {
+  it("a sendTransaction answer that differs from the signed hash is uncertain, carrying the signed hash", async () => {
+    const { client, signer, faucetLock, recipient } = await setup();
+    client.fund(faucetLock, [5000n * CKB]);
+    client.answerHash = `0x${"ee".repeat(32)}`;
+    const err = await createFaucet(signer).send(recipient).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UncertainBroadcastError);
+    expect(err).not.toBeInstanceOf(PreBroadcastError);
+    expect(client.sent).toHaveLength(1);
+    expect((err as UncertainBroadcastError).signedHash).toBe(client.sent[0]!.hash());
+  });
+});
+
 describe("checkTopupTx (fee guard)", () => {
   async function built() {
     const { client, signer, faucetLock, recipient } = await setup();
@@ -141,6 +155,18 @@ describe("checkTopupTx (fee guard)", () => {
     const under = signed.clone();
     under.outputs[1]!.capacity += fee; // fee now zero
     await expect(checkTopupTx(under, client, faucetLock, recipient)).rejects.toThrow(/fee/);
+  });
+
+  it("refuses a fee one shannon below the required rate, accepts exactly the required fee", async () => {
+    const { client, faucetLock, recipient, signed } = await built();
+    const fee = await checkTopupTx(signed, client, faucetLock, recipient);
+    const required = (BigInt(signed.toBytes().length + 4) * FEE_RATE + 999n) / 1000n;
+    const short = signed.clone();
+    short.outputs[1]!.capacity += fee - (required - 1n); // fee = required - 1
+    await expect(checkTopupTx(short, client, faucetLock, recipient)).rejects.toThrow(/fee/);
+    const exact = signed.clone();
+    exact.outputs[1]!.capacity += fee - required; // fee = required
+    await expect(checkTopupTx(exact, client, faucetLock, recipient)).resolves.toBe(required);
   });
 
   it("refuses a fee of 0.01 CKB or more", async () => {

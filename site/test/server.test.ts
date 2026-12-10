@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LimitStore } from "../src/limits.js";
 import { createApp, type AppDeps } from "../src/server.js";
-import { PreBroadcastError, type Faucet } from "../src/topup.js";
+import { PreBroadcastError, UncertainBroadcastError, type Faucet } from "../src/topup.js";
 import { DUMMY_KEY, FakeChainClient } from "./fake-chain.js";
 
 const FAUCET_URL = "https://faucet.nervos.org";
@@ -152,6 +152,34 @@ describe("POST /api/topup", () => {
     faucet.fail = undefined;
     const again = await topup({ address, nodePubkey: pub(1) });
     expect(again.status).toBe(429);
+  });
+
+  it("a broadcast tx returns {txHash} even when recording it fails; the reservation stays", async () => {
+    const limits = deps.limits;
+    const realConfirm = limits.confirm.bind(limits);
+    limits.confirm = () => {
+      throw new Error("SQLITE_BUSY: database is locked");
+    };
+    const res = await topup({ address, nodePubkey: pub(1) });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ txHash: TX });
+    expect(logs.join("\n")).toMatch(/confirm failed.*SQLITE_BUSY/);
+    expect(logs.join("\n")).toContain(TX);
+    limits.confirm = realConfirm;
+    expect((await topup({ address, nodePubkey: pub(1) })).status).toBe(429);
+  });
+
+  it("a node answering a different hash is uncertain: 502 with the signed hash, reservation kept", async () => {
+    const signed: ccc.Hex = `0x${"ab".repeat(32)}`;
+    faucet.fail = new UncertainBroadcastError("node answered another hash", signed);
+    const res = await topup({ address, nodePubkey: pub(1) });
+    expect(res.status).toBe(502);
+    const body = await res.json();
+    expect(body.reason).toBe("topup_uncertain");
+    expect(body.txHash).toBe(signed);
+    expect(logs.join("\n")).toContain(signed);
+    faucet.fail = undefined;
+    expect((await topup({ address, nodePubkey: pub(1) })).status).toBe(429);
   });
 
   it("two concurrent requests for one node pay once", async () => {

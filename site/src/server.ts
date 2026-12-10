@@ -6,7 +6,11 @@ import { bodyLimit } from "hono/body-limit";
 import { clientIp, rateLimitKey } from "./ip.js";
 import type { LimitStore } from "./limits.js";
 import type { ProviderSource } from "./providers.js";
-import { FAUCET_URL, Mutex, PreBroadcastError, normalizeNodePubkey, parseTestnetAddress, type Faucet } from "./topup.js";
+import {
+  FAUCET_URL,
+  Mutex,
+  PreBroadcastError,
+  UncertainBroadcastError, normalizeNodePubkey, parseTestnetAddress, type Faucet } from "./topup.js";
 
 export const MAX_BODY_BYTES = 2048;
 
@@ -86,11 +90,9 @@ export function createApp(deps: AppDeps): Hono {
       const reservation = deps.limits.reserve(pubkey, ip, now());
       if (!reservation.ok) return c.json({ reason: reservation.reason, faucetUrl: FAUCET_URL }, 429);
 
+      let txHash: ccc.Hex;
       try {
-        const txHash = await mutex.run(() => deps.faucet.send(lock));
-        deps.limits.confirm(reservation.id, txHash);
-        log(`topup ${shortAddr} tx ${txHash}`);
-        return c.json({ txHash });
+        txHash = await mutex.run(() => deps.faucet.send(lock));
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         if (e instanceof PreBroadcastError) {
@@ -101,8 +103,21 @@ export function createApp(deps: AppDeps): Hono {
         // Possibly broadcast (e.g. a timeout after the node accepted it): keep the
         // reservation so this node and IP cannot draw a second payout.
         log(`topup ${shortAddr} send outcome unknown, reservation kept: ${msg}`);
+        if (e instanceof UncertainBroadcastError) {
+          log(`topup ${shortAddr} signed tx ${e.signedHash}`);
+          return c.json({ reason: "topup_uncertain", faucetUrl: FAUCET_URL, txHash: e.signedHash }, 502);
+        }
         return c.json({ reason: "topup_uncertain", faucetUrl: FAUCET_URL }, 502);
       }
+      // The tx is out: from here the listener always gets its hash. A failure to record it
+      // leaves the reservation in place, which still counts against the limits.
+      try {
+        deps.limits.confirm(reservation.id, txHash);
+      } catch (e) {
+        log(`topup ${shortAddr} tx ${txHash} confirm failed, reservation kept: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      log(`topup ${shortAddr} tx ${txHash}`);
+      return c.json({ txHash });
     },
   );
 

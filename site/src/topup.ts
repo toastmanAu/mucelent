@@ -17,6 +17,20 @@ export class PreBroadcastError extends Error {
   override name = "PreBroadcastError";
 }
 
+/**
+ * The tx may have reached a node, but the node's answer does not prove it: sendTransaction
+ * returned a hash other than the one we signed. The reservation must stay.
+ */
+export class UncertainBroadcastError extends Error {
+  override name = "UncertainBroadcastError";
+  constructor(
+    message: string,
+    readonly signedHash: ccc.Hex,
+  ) {
+    super(message);
+  }
+}
+
 export interface Faucet {
   /** Send 1,000 CKB to `lock`. Throws PreBroadcastError when provably nothing was sent. */
   send(lock: ccc.Script): Promise<ccc.Hex>;
@@ -107,7 +121,12 @@ export function createFaucet(signer: ccc.SignerCkbPrivateKey): Faucet {
         });
       }
       // Anything thrown from here on is ambiguous: the node may have accepted the tx.
-      return signer.client.sendTransaction(signed);
+      const signedHash = signed.hash();
+      const answered = await signer.client.sendTransaction(signed);
+      if (answered !== signedHash) {
+        throw new UncertainBroadcastError(`node answered tx hash ${answered}, signed ${signedHash}`, signedHash);
+      }
+      return signedHash;
     },
   };
 }

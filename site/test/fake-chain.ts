@@ -68,11 +68,14 @@ export class FakeChainClient extends ccc.ClientPublicTestnet {
     median: 1000n,
   });
 
+  /** When set, sendTransaction answers this hash instead of the tx's own (a misbehaving node). */
+  answerHash: ccc.Hex | undefined;
+
   override sendTransactionNoCache = async (tx: ccc.TransactionLike): Promise<ccc.Hex> => {
     if (this.sendError) throw this.sendError;
     const t = ccc.Transaction.from(tx);
     this.sent.push(t);
-    return t.hash();
+    return this.answerHash ?? t.hash();
   };
 }
 
