@@ -527,3 +527,35 @@ async def test_failed_iteration_refunds_credits(env):
     await env.client.post(f"/requests/{rid}/iterations", json={"action": "lyrics"})
     await env.svc.tick()
     assert env.store.get(rid).credits_left == 10
+
+
+async def test_transient_broker_error_keeps_iteration(env):
+    from mucelent_provider.broker_client import BrokerError
+
+    req = await env.create()
+    rid = req["id"]
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    await env.svc.tick()
+    r = await env.client.post(f"/requests/{rid}/iterations", json={"action": "instrumental"})
+    assert r.json() == {"n": 1, "credits_left": 8}
+
+    real_status = env.broker.status
+    calls = {"n": 0}
+
+    async def flaky_status(job_id):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise BrokerError("connection refused")  # broker restarting
+        return await real_status(job_id)
+
+    env.broker.status = flaky_status
+    await env.svc.tick()
+    got = (await env.client.get(f"/requests/{rid}")).json()
+    assert got["iterations"][1]["pending"] is True and got["iterations"][1]["failed"] is False
+    assert got["credits_left"] == 8  # not refunded
+    await env.svc.tick()
+    got = (await env.client.get(f"/requests/{rid}")).json()
+    it1 = got["iterations"][1]
+    assert it1["pending"] is False and it1["failed"] is False
+    assert it1["audio_url"] is not None
+    assert got["credits_left"] == 8  # credits still spent

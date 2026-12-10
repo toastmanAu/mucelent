@@ -272,19 +272,32 @@ class ProviderService:
         for key, (job, action) in list(self._iter_jobs.items()):
             try:
                 st = await self.broker.status(job)
-                self._job_status[key[0]] = st
-                if st.state == "done":
-                    await self._deliver_iteration(key, action, st.result_path)
-                elif st.state != "failed":
-                    continue
-                else:
-                    log.warning("iteration %s/%d failed", *key)
-                    self._fail_iteration(key, action)
-            except Exception:
-                log.exception("iteration %s/%d could not be delivered", *key)
+            except JobNotFound:
+                log.warning("broker lost iteration %s/%d", *key)
                 self._fail_iteration(key, action)
-            self._iter_jobs.pop(key, None)
-            self._job_status.pop(key[0], None)
+                self._drop_iteration(key)
+                continue
+            except BrokerError as e:
+                # Transient (restart, 5xx, timeout): the GPU job may still be running.
+                log.warning("broker status failed for iteration %s/%d: %s; will retry", *key, e)
+                continue
+            self._job_status[key[0]] = st
+            if st.state in ("queued", "running"):
+                continue
+            if st.state == "failed":
+                log.warning("iteration %s/%d failed", *key)
+                self._fail_iteration(key, action)
+            else:
+                try:
+                    await self._deliver_iteration(key, action, st.result_path)
+                except Exception:
+                    log.exception("iteration %s/%d could not be delivered", *key)
+                    self._fail_iteration(key, action)
+            self._drop_iteration(key)
+
+    def _drop_iteration(self, key: tuple[str, int]) -> None:
+        self._iter_jobs.pop(key, None)
+        self._job_status.pop(key[0], None)
 
     def _fail_iteration(self, key: tuple[str, int], action: str) -> None:
         # Called at most once per key: the caller drops the job from _iter_jobs right after.
