@@ -576,3 +576,92 @@ async def test_cors_allows_extra_origins(env):
         assert r.headers["access-control-allow-origin"] == origin
     r = await env.client.get("/info", headers={"Origin": "http://127.0.0.1:5173"})
     assert "access-control-allow-origin" not in r.headers
+
+
+class _Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def _broker_down(env):
+    from mucelent_provider.broker_client import BrokerError
+
+    async def down(*_a, **_k):
+        raise BrokerError("broker GET /jobs/x failed: All connection attempts failed")
+    env.broker.status = down
+    env.broker.submit = down
+
+
+async def test_broker_lost_mid_render_cancels_after_grace(env, monkeypatch):
+    # Live drill (Task 17): stopping the broker mid-render left the invoice held forever and
+    # the listener on "Rendering"; the provider only logged a traceback every tick.
+    clock = _Clock()
+    monkeypatch.setattr(service.time, "monotonic", clock)
+    env.broker.hold = True
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "rendering"
+    _broker_down(env)
+    await env.svc.tick()
+    clock.t += service.BROKER_LOSS_S - 1
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "rendering"  # a broker restart is tolerated
+    assert env.rpc.cancelled == []
+    clock.t += 2
+    await env.svc.tick()
+    assert env.rpc.cancelled == [req["payment_hash"]]
+    assert env.rpc.settled == []
+    assert env.store.get(req["id"]).state == "cancelled"
+    got = (await env.client.get(f"/requests/{req['id']}")).json()
+    assert got["state"] == "cancelled"
+
+
+async def test_broker_back_within_grace_keeps_render(env, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(service.time, "monotonic", clock)
+    env.broker.hold = True
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    await env.svc.tick()
+    real_status, real_submit = env.broker.status, env.broker.submit
+    _broker_down(env)
+    await env.svc.tick()
+    clock.t += service.BROKER_LOSS_S - 1
+    env.broker.status, env.broker.submit = real_status, real_submit
+    env.broker.hold = False
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "settled"
+    # the outage clock was reset: a later, short outage does not count the old one
+    assert env.rpc.cancelled == []
+
+
+async def test_broker_unreachable_while_paid_held_cancels_after_grace(env, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(service.time, "monotonic", clock)
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    _broker_down(env)
+    await env.svc.tick()  # Received -> paid_held, submit fails
+    assert env.store.get(req["id"]).state == "paid_held"
+    clock.t += service.BROKER_LOSS_S + 1
+    await env.svc.tick()
+    assert env.rpc.cancelled == [req["payment_hash"]]
+    assert env.store.get(req["id"]).state == "cancelled"
+
+
+async def test_broker_outage_logs_one_line_not_a_traceback(env, monkeypatch, caplog):
+    clock = _Clock()
+    monkeypatch.setattr(service.time, "monotonic", clock)
+    env.broker.hold = True
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    await env.svc.tick()
+    _broker_down(env)
+    caplog.set_level("WARNING")
+    await env.svc.tick()
+    assert not any(r.exc_info for r in caplog.records)
+    assert any("broker unreachable" in r.getMessage() for r in caplog.records)

@@ -43,6 +43,10 @@ INVOICE_EXPIRY_S = 600
 STALE_INVOICE_S = INVOICE_EXPIRY_S + 3600
 LOOP_INTERVAL_S = 2.0
 MAX_FINALIZE_ATTEMPTS = 3
+# A paid render whose broker stays unreachable this long is given up on and the held payment
+# released. Long enough to ride out a broker restart (systemd restarts it within ~5 s; the
+# lost job is then resubmitted), far shorter than the hold invoice's TLC lifetime.
+BROKER_LOSS_S = 60.0
 DRAFTS_PER_SESSION = 3
 DRAFT_POLL_S = 0.5
 DRAFT_TIMEOUT_S = 120.0
@@ -99,6 +103,7 @@ class ProviderService:
         self._job_status: dict[str, JobStatus] = {}
         self._cancel_pending: set[str] = set()
         self._finalize_failures: dict[str, int] = {}
+        self._broker_down_since: dict[str, float] = {}  # request id -> first failed broker call
         self._drafts: dict[tuple[str, str], int] = {}
         self._tick_lock = asyncio.Lock()
         self._pubkey: str | None = None
@@ -155,9 +160,28 @@ class ProviderService:
         elif status == "Paid":
             log.error("invoice for %s is Paid but was never settled by us", r.id)
 
+    async def _broker_unreachable(self, r: Request, e: BrokerError) -> None:
+        """Count a failed broker call; past BROKER_LOSS_S the render is cancelled (refund)."""
+        since = self._broker_down_since.setdefault(r.id, time.monotonic())
+        down = time.monotonic() - since
+        if down < BROKER_LOSS_S:
+            log.warning("broker unreachable for %s (%.0f s): %s", r.id, down, e)
+            return
+        log.warning("broker unreachable for %s for %.0f s; cancelling invoice", r.id, down)
+        self._cancel_pending.add(r.id)
+        await self._cancel(r)
+
     async def _on_paid_held(self, r: Request) -> None:
+        if r.id in self._cancel_pending:
+            await self._cancel(r)
+            return
         kind, params = _render_job(r.kind, r.lyrics, r.style)
-        job = await self.broker.submit(kind, params)  # BrokerError: retried next tick
+        try:
+            job = await self.broker.submit(kind, params)
+        except BrokerError as e:  # retried next tick, until BROKER_LOSS_S
+            await self._broker_unreachable(r, e)
+            return
+        self._broker_down_since.pop(r.id, None)
         self._render_jobs[r.id] = job
         self.store.transition(r.id, "rendering")
 
@@ -176,6 +200,10 @@ class ProviderService:
             self._render_jobs.pop(r.id, None)
             self.store.transition(r.id, "paid_held")
             return
+        except BrokerError as e:
+            await self._broker_unreachable(r, e)
+            return
+        self._broker_down_since.pop(r.id, None)
         self._job_status[r.id] = st
         if st.state == "failed":
             log.warning("render failed for %s; cancelling invoice", r.id)
@@ -260,6 +288,7 @@ class ProviderService:
         self._render_jobs.pop(r.id, None)
         self._job_status.pop(r.id, None)
         self._finalize_failures.pop(r.id, None)
+        self._broker_down_since.pop(r.id, None)
         log.info("cancelled %s; held payment released", r.id)
 
     async def _invoice_status_or_none(self, r: Request) -> str | None:
