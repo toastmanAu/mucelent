@@ -13,6 +13,10 @@ Environment=PORT=8480
 Environment=LIMITS_DB=/home/phill/.local/share/mucelent/site/limits.sqlite
 Environment=WEB_DIST=/home/phill/mucelent/web/dist
 Environment=PROVIDERS_FILE=/home/phill/mucelent/site/providers.json
+# Providers come from the on-chain MUCPROV1 registry; only cells under these registrant locks
+# are listed (provider A, provider B). providers.json is the fallback.
+Environment=REGISTRY=1
+Environment=REGISTRY_LOCKS=0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8:type:0xe93c216e1211243e5ae5b34105d1e6ebeb6021e7,0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8:type:0x11ccc35fcd3e15293e7f9c1f1f64b36524e90fa5
 ExecStartPre=/usr/bin/mkdir -p /home/phill/.local/share/mucelent/site
 ExecStart=/home/phill/.nvm/versions/node/v22.22.0/bin/node /home/phill/mucelent/site/node_modules/tsx/dist/cli.mjs src/main.ts
 # tsx exits 143 on SIGTERM; that is a clean stop, not a failure.
