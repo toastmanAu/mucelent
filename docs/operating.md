@@ -149,5 +149,9 @@ back on 127.0.0.1 a few seconds later, the tunnel re-registered. Only 8240/8241 
 - `web/dist` is not rebuilt by any unit: run `npm run build` in `web/` after web changes.
 - Provider render jobs live in memory; a provider restart re-renders anything in flight.
 - A browser draft aborted before the fix still used up one of the session's three free drafts.
-- The 500 CKB channel showed the provider side at 0 CKB local balance after opening (browser 400),
-  although the fnn config auto-accepts with a 100 CKB contribution; not investigated.
+- A new channel shows the provider at 0 CKB local balance. That is expected: the 100 CKB the provider
+  auto-contributes is exactly its channel reserve (its shutdown cell's occupied capacity plus the
+  minimum shutdown fee, fnn `fee.rs`), so none of it is spendable. It comes back on close. Receiving
+  payments needs no local balance.
+- Drafts: the provider gives up after 90 s (inside Cloudflare's ~100 s 524) and does not count a
+  timed-out draft; the browser waits 110 s.
