@@ -6,6 +6,9 @@ export type Kind = "song" | "instrumental";
 export type Action = "song" | "instrumental" | "lyrics";
 
 const REQUEST_TIMEOUT_MS = 15_000;
+// A draft is a real LLM call: the provider itself waits up to 120 s for the broker, and a cold
+// model measured 17-42 s live. Outlast the provider so its own 504 draft_timeout reaches us.
+const DRAFT_TIMEOUT_MS = 150_000;
 const BYTES_TIMEOUT_MS = 120_000;
 const SESSION_KEY = "mucelent.session";
 
@@ -205,7 +208,7 @@ export class ProviderClient {
   }
 
   async draft(idea: string, kind: Kind, session: string, signal?: AbortSignal): Promise<Draft> {
-    const o = obj(await this.json("POST", "/drafts", { idea, kind, session }, signal), "draft");
+    const o = obj(await this.json("POST", "/drafts", { idea, kind, session }, signal, DRAFT_TIMEOUT_MS), "draft");
     return { lyrics: str(o, "lyrics"), style: str(o, "style") };
   }
 
@@ -264,13 +267,15 @@ export class ProviderClient {
     }
   }
 
-  private async json(method: "GET" | "POST", path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+  private async json(
+    method: "GET" | "POST", path: string, body: unknown, signal?: AbortSignal, ms = REQUEST_TIMEOUT_MS,
+  ): Promise<unknown> {
     const init: RequestInit = { method };
     if (body !== undefined) {
       init.headers = { "content-type": "application/json" };
       init.body = JSON.stringify(body);
     }
-    return this.request(`${this.baseUrl}${path}`, init, REQUEST_TIMEOUT_MS, signal, async (res) => {
+    return this.request(`${this.baseUrl}${path}`, init, ms, signal, async (res) => {
       let parsed: unknown;
       let parseFailed = false;
       try {

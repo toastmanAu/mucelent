@@ -166,6 +166,21 @@ describe("ProviderClient", () => {
   });
 });
 
+describe("draft timeout", () => {
+  afterEach(() => vi.useRealTimers());
+  it("waits longer than the provider's own 120 s draft deadline (live: a cold draft takes ~17-42 s)", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", (_u: unknown, init: RequestInit) =>
+      new Promise((_r, rej) => init.signal?.addEventListener("abort", () => rej(init.signal?.reason))));
+    let settled = false;
+    const p = new ProviderClient(BASE).draft("rain", "song", "s1").catch((e) => e).then((e) => { settled = true; return e; });
+    await vi.advanceTimersByTimeAsync(125_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await p).toBeInstanceOf(Error);
+  });
+});
+
 describe("typed errors for every provider reason", () => {
   const table: [number, string, new (...a: never[]) => ProviderError][] = [
     [400, "unsupported_kind", UnsupportedKindError],
