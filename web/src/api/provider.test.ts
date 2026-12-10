@@ -36,6 +36,15 @@ describe("ProviderClient", () => {
     expect(i.fnnPubkey).toBeNull();
   });
 
+  it("reads fnn_p2p_addr (a plain TCP address for a listener's own node); absent or null is null", async () => {
+    mockFetch(json({ ...INFO, fnn_p2p_addr: "/ip4/1.2.3.4/tcp/8228/p2p/QmX" }));
+    expect((await new ProviderClient(BASE).info()).fnnP2pAddr).toBe("/ip4/1.2.3.4/tcp/8228/p2p/QmX");
+    mockFetch(json(INFO));
+    expect((await new ProviderClient(BASE).info()).fnnP2pAddr).toBeNull();
+    mockFetch(json({ ...INFO, fnn_p2p_addr: null }));
+    expect((await new ProviderClient(BASE).info()).fnnP2pAddr).toBeNull();
+  });
+
   it("503 queue_full carries queue_eta_s", async () => {
     mockFetch(json({ reason: "queue_full", queue_eta_s: 900 }, 503));
     const e = await new ProviderClient(BASE).createRequest({ idea: "a", kind: "song", lyrics: "", style: "x" })

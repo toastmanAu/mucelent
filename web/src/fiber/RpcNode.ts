@@ -58,6 +58,11 @@ export class RpcNode extends FiberNodeBase {
     this.ckbFetch = opts.ckbFetch ?? ((...a) => fetch(...a));
   }
 
+  /** fnn dials plain TCP natively and has no TLS (wss) transport. */
+  protected get nativeTransport(): boolean {
+    return true;
+  }
+
   async start(): Promise<void> {
     await this.loadNodeInfo();
   }

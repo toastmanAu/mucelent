@@ -17,6 +17,9 @@ class ProviderConfig(BaseModel):
     public_url: str
     fnn_rpc_url: str
     fnn_ws_addr: str
+    # Plain TCP multiaddr for a listener's own fnn (bring-your-own node): native fnn has no TLS
+    # transport, so it cannot dial fnn_ws_addr when that is /wss. None: not published.
+    fnn_p2p_addr: str | None = None
     price_shannons: int
     allowance: int = Field(default=DEFAULT_ALLOWANCE, gt=0)
     costs: dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_COSTS))

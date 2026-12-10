@@ -128,7 +128,7 @@ export function Pay({ entry, node, paidVia, byoUrl, db, request, onPaid, onQueue
       }
       try {
         at(`Connecting to ${name}`);
-        await node.openChannel(peer.pubkey, peer.wsAddr, undefined, signal, amount);
+        await node.openChannel(peer.pubkey, node.peerAddress(peer), undefined, signal, amount);
       } catch (e) {
         return await refuse(signal?.aborted ? "Stopped before paying." : openErrorMessage(e, name));
       }

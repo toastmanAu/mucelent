@@ -110,6 +110,35 @@ describe("Wallet (brief)", () => {
     expect(onReady).toHaveBeenCalledTimes(1);
   });
 
+  it("a listener's own (native) fnn opens the channel over the provider's plain TCP address, not wss", async () => {
+    // Live finding (Task 18): fnn cannot dial /wss; its connect_peer "succeeds" and never connects.
+    class NativeFakeNode extends FakeNode {
+      protected override get nativeTransport(): boolean { return true; }
+    }
+    const TCP = "/ip4/127.0.0.1/tcp/8240/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw";
+    const store = new FakeFiberStore({ balanceShannons: 600n * CKB });
+    store.reachable.set(TCP, PEER);
+    const { onReady } = setup({ node: new NativeFakeNode(store, { pollMs: 10 }), provider: { ...PROVIDER, fnnP2pAddr: TCP } });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: /open channel/i }));
+    await flush(1_000);
+    expect(store.calls.find((c) => c.method === "connect_peer")?.params).toEqual({ address: TCP });
+    expect(onReady).toHaveBeenCalledTimes(1);
+  });
+
+  it("a native fnn with only a wss address gets a plain message, and nothing is dialled", async () => {
+    class NativeFakeNode extends FakeNode {
+      protected override get nativeTransport(): boolean { return true; }
+    }
+    const store = storeWith(600n * CKB);
+    setup({ node: new NativeFakeNode(store, { pollMs: 10 }) });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: /open channel/i }));
+    await flush(1_000);
+    expect(screen.getByRole("alert").textContent).toMatch(/your own node can't dial Night Owl Studio/i);
+    expect(store.calls.some((c) => c.method === "connect_peer")).toBe(false);
+  });
+
   it("the bring-your-own switch validates the URL and swaps the node", async () => {
     const rpc = vi.fn(async (_u: string | URL | Request, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body)) as { id: number; method: string };

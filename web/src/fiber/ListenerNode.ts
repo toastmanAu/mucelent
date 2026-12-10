@@ -43,8 +43,16 @@ export type PreimageResult =
   | { status: "Success"; preimage: Uint8Array }
   | { status: "Failed"; error: string; /** The node claimed Success but its preimage is missing or wrong: no refund happened. */ badPreimage?: true };
 
+/** Where a provider's fnn can be dialled: its ws/wss address, and optionally a plain TCP one. */
+export interface PeerAddresses { wsAddr: string; p2pAddr: string | null }
+
 export interface ListenerNode {
   start(): Promise<void>;
+  /**
+   * The address this node dials for that peer (pass it to `openChannel`). The in-browser node can
+   * only speak ws/wss; a listener's own fnn prefers plain TCP (it has no wss transport).
+   */
+  peerAddress(peer: PeerAddresses): string;
   ckbAddress(): Promise<string>;
   /** This node's compressed secp256k1 public key: 66 lowercase hex characters, no 0x (fnn style). */
   nodePubkey(): Promise<string>;
@@ -55,7 +63,9 @@ export interface ListenerNode {
   channelsTo(peerPubkey: string): Promise<ChannelInfo[]>;
   /**
    * Resolves once a channel to the peer is ChannelReady (reusing or waiting for an existing one).
-   * `wsAddr` must be a `/ws`, `/wss` or `/tls/ws` multiaddr ending in `/p2p/<peer id>`.
+   * `wsAddr` (from `peerAddress`) must end in `/p2p/<peer id>`: `/ws`, `/wss` or `/tls/ws` for the
+   * in-browser node; plain TCP or `/ws` for a native fnn, which cannot dial TLS
+   * (UnsupportedTransportError).
    * Concurrent calls for one peer share a single open (a call that joins an open already in
    * flight does not change its address or amount); across tabs, Web Locks serialise them.
    * A ready channel counts only if its local balance is at least `minLocalShannons` (default 0);
@@ -122,6 +132,16 @@ export class InsufficientFundsError extends FiberError {
 }
 export class PeerConnectError extends FiberError {}
 /** The provider's peer address is not a ws/wss multiaddr with a peer id; nothing was dialled. */
+/**
+ * A native fnn (bring-your-own node) was asked to dial `/wss` or `/tls/ws`. fnn is built without a
+ * TLS transport: its connect_peer returns success and then never connects, so refuse up front.
+ */
+export class UnsupportedTransportError extends FiberError {
+  constructor(readonly address: string) {
+    super("your own fnn node can't dial a wss address (fnn has no TLS transport), and the provider publishes no plain TCP address");
+  }
+}
+
 export class InvalidPeerAddressError extends FiberError {
   constructor(readonly address: string) { super("the provider's peer address must be a ws/wss multiaddr ending in /p2p/<peer id>"); }
 }
@@ -205,6 +225,23 @@ export function validateWsMultiaddr(addr: unknown): string {
   const port = m ? Number(m[2]) : 0;
   if (!m || port < 1 || port > 65535) throw new InvalidPeerAddressError(String(addr).slice(0, 200));
   return a;
+}
+
+// host / tcp port / optional ws / p2p peer id: what a native fnn can dial.
+const NATIVE_MULTIADDR_RE =
+  /^\/(ip4|ip6|dns|dns4|dns6)\/[^/\s]+\/tcp\/(\d{1,5})(\/ws)?\/p2p\/[1-9A-HJ-NP-Za-km-z]{32,64}$/;
+
+/**
+ * An address a native fnn can dial: plain TCP or `/ws`, with a peer id. A `/wss` or `/tls/ws`
+ * address is otherwise well formed but unusable (UnsupportedTransportError); junk is invalid.
+ */
+export function validateNativeMultiaddr(addr: unknown): string {
+  const a = typeof addr === "string" ? addr.trim() : "";
+  const m = NATIVE_MULTIADDR_RE.exec(a);
+  const port = m ? Number(m[2]) : 0;
+  if (m && port >= 1 && port <= 65535) return a;
+  validateWsMultiaddr(a); // throws InvalidPeerAddressError for junk
+  throw new UnsupportedTransportError(a);
 }
 
 function normalizeInvoice(invoice: string): string {
@@ -319,6 +356,15 @@ export abstract class FiberNodeBase implements ListenerNode {
     this.timing = { ...DEFAULT_TIMING, ...timing };
   }
 
+  /** True for a native fnn (no wss transport, can dial plain TCP); false for the in-browser node. */
+  protected get nativeTransport(): boolean {
+    return false;
+  }
+
+  peerAddress(peer: PeerAddresses): string {
+    return this.nativeTransport ? (peer.p2pAddr ?? peer.wsAddr) : peer.wsAddr;
+  }
+
   /** One Fiber RPC. `params` undefined means "no parameters". Throws FiberError subclasses. */
   protected abstract call(method: string, params?: Obj): Promise<unknown>;
   /** Live capacity (shannons) of cells under this lock. */
@@ -377,7 +423,7 @@ export abstract class FiberNodeBase implements ListenerNode {
     minLocalShannons = 0n,
   ): Promise<void> {
     const peer = normalizePubkey(peerPubkey);
-    const addr = validateWsMultiaddr(wsAddr);
+    const addr = this.nativeTransport ? validateNativeMultiaddr(wsAddr) : validateWsMultiaddr(wsAddr);
     if (fundingShannons <= 0n) throw new TypeError("fundingShannons must be positive");
     if (minLocalShannons < 0n) throw new TypeError("minLocalShannons must not be negative");
     signal?.throwIfAborted();

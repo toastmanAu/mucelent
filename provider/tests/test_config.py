@@ -79,3 +79,9 @@ def test_extra_origins_default_empty_and_load(tmp_path):
     assert load(tmp_path).extra_origins == []
     c = load(tmp_path, 'extra_origins: ["http://127.0.0.1:8480"]\n')
     assert c.extra_origins == ["http://127.0.0.1:8480"]
+
+
+def test_fnn_p2p_addr_optional(tmp_path):
+    assert load(tmp_path).fnn_p2p_addr is None
+    c = load(tmp_path, "fnn_p2p_addr: /ip4/127.0.0.1/tcp/8240/p2p/QmPeer\n")
+    assert c.fnn_p2p_addr == "/ip4/127.0.0.1/tcp/8240/p2p/QmPeer"

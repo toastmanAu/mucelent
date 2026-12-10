@@ -6,6 +6,8 @@ name: "Provider A (RX 7900 XTX)"
 public_url: "https://mucelent.example.com/p/a"   # base for preview/blob/audio URLs
 fnn_rpc_url: "http://127.0.0.1:8250"
 fnn_ws_addr: "/dns4/mucelent-a-ws.example.com/tcp/443/wss/p2p/<peer-id>"
+# Optional: plain TCP P2P address for listeners who bring their own fnn (it cannot dial /wss).
+fnn_p2p_addr: "/dns4/mucelent-a.example.com/tcp/8240/p2p/<peer-id>"
 price_shannons: 2000000000        # 20 CKB (Fibt) per paid request
 allowance: 10                     # credits per paid request; the first render is included
 costs: {song: 3, instrumental: 2, lyrics: 1}

@@ -4,6 +4,7 @@ import {
   ChannelOpenTimeoutError,
   InsufficientFundsError,
   PeerConnectError,
+  UnsupportedTransportError,
   WrongNetworkError,
 } from "../fiber/ListenerNode";
 import {
@@ -153,7 +154,13 @@ describe("walletReducer", () => {
 describe("providerPeer", () => {
   const info = { fnnPubkey: PUB, fnnWsAddr: WS };
   it("returns a normalised pubkey and the ws address", () => {
-    expect(providerPeer({ ...info, fnnPubkey: "0x" + PUB.toUpperCase() })).toEqual({ pubkey: PUB, wsAddr: WS });
+    expect(providerPeer({ ...info, fnnPubkey: "0x" + PUB.toUpperCase() })).toEqual({ pubkey: PUB, wsAddr: WS, p2pAddr: null });
+  });
+  it("carries a valid plain TCP address for a listener's own node; drops an invalid one", () => {
+    const tcp = "/ip4/127.0.0.1/tcp/8240/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw";
+    expect(providerPeer({ ...info, fnnP2pAddr: tcp })).toEqual({ pubkey: PUB, wsAddr: WS, p2pAddr: tcp });
+    expect(providerPeer({ ...info, fnnP2pAddr: "/ip4/127.0.0.1/tcp/8240" })).toEqual({ pubkey: PUB, wsAddr: WS, p2pAddr: null });
+    expect(providerPeer({ ...info, fnnP2pAddr: WS })).toEqual({ pubkey: PUB, wsAddr: WS, p2pAddr: null });
   });
   it("is null when either is missing or invalid", () => {
     expect(providerPeer({ ...info, fnnPubkey: null })).toBeNull();
@@ -166,6 +173,7 @@ describe("providerPeer", () => {
 describe("openErrorMessage", () => {
   it("speaks human for each typed failure", () => {
     expect(openErrorMessage(new PeerConnectError("x"), "Night Owl")).toMatch(/couldn't reach Night Owl/i);
+    expect(openErrorMessage(new UnsupportedTransportError("x"), "Night Owl")).toMatch(/your own node can't dial Night Owl.*in-browser node/i);
     expect(openErrorMessage(new ChannelOpenTimeoutError("x"), "Night Owl")).toMatch(/5 minutes/);
     expect(openErrorMessage(new ChannelClosedError(null), "Night Owl")).toMatch(/closed/i);
     expect(openErrorMessage(new WrongNetworkError("0x1"), "Night Owl")).toMatch(/testnet/);

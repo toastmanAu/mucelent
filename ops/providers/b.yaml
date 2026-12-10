@@ -7,6 +7,9 @@ public_url: "http://127.0.0.1:8501"
 fnn_rpc_url: "http://127.0.0.1:8251"
 # Public wss multiaddr proven by Task 1 (Cloudflare Tunnel -> 127.0.0.1:8241 /ws).
 fnn_ws_addr: "/dns4/mucelent-b-ws.wyltekindustries.com/tcp/443/wss/p2p/QmVoapQQKW61cV55v58JbGV5iv1FXr7z3T1bifozLWw5SZ"
+# Plain TCP P2P address for a listener's own fnn (it cannot dial /wss). Loopback for now, like
+# public_url; becomes a public host:port with the public step.
+fnn_p2p_addr: "/ip4/127.0.0.1/tcp/8241/p2p/QmVoapQQKW61cV55v58JbGV5iv1FXr7z3T1bifozLWw5SZ"
 price_shannons: 1200000000        # 12 CKB per paid request
 kinds: [instrumental, song]
 costs: {song: 4}

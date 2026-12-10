@@ -481,7 +481,7 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
         return {"id": cfg.id, "name": cfg.name, "price_shannons": cfg.price_shannons,
                 "allowance": cfg.allowance, "costs": cfg.costs, "kinds": cfg.kinds,
                 "fnn_pubkey": await svc.pubkey(), "fnn_ws_addr": cfg.fnn_ws_addr,
-                "queue_eta_s": eta}
+                "fnn_p2p_addr": cfg.fnn_p2p_addr, "queue_eta_s": eta}
 
     @app.post("/drafts")
     async def drafts(body: DraftBody):

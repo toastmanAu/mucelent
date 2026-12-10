@@ -14,6 +14,8 @@ import {
   PeerConnectError,
   WrongNetworkError,
   normalizePubkey,
+  UnsupportedTransportError,
+  validateNativeMultiaddr,
   validateWsMultiaddr,
   type ChannelInfo,
 } from "../fiber/ListenerNode";
@@ -132,10 +134,25 @@ export function walletReducer(state: WalletState, event: WalletEvent): WalletSta
 }
 
 /** The provider's Fiber peer, or null when it cannot be paid (missing or invalid key or address). */
-export function providerPeer(p: { fnnPubkey: string | null; fnnWsAddr: string | null }): { pubkey: string; wsAddr: string } | null {
+export function providerPeer(
+  p: { fnnPubkey: string | null; fnnWsAddr: string | null; fnnP2pAddr?: string | null },
+): { pubkey: string; wsAddr: string; p2pAddr: string | null } | null {
   if (p.fnnPubkey === null || p.fnnWsAddr === null) return null;
+  let peer: { pubkey: string; wsAddr: string };
   try {
-    return { pubkey: normalizePubkey(p.fnnPubkey), wsAddr: validateWsMultiaddr(p.fnnWsAddr) };
+    peer = { pubkey: normalizePubkey(p.fnnPubkey), wsAddr: validateWsMultiaddr(p.fnnWsAddr) };
+  } catch {
+    return null;
+  }
+  // Optional and only for a listener's own fnn: a bad one is dropped, the ws address still works.
+  return { ...peer, p2pAddr: plainTcpAddr(p.fnnP2pAddr) };
+}
+
+function plainTcpAddr(addr: string | null | undefined): string | null {
+  if (addr === null || addr === undefined) return null;
+  try {
+    const a = validateNativeMultiaddr(addr);
+    return /\/ws\//.test(a) ? null : a;
   } catch {
     return null;
   }
@@ -148,6 +165,9 @@ export function openErrorMessage(e: unknown, providerName: string): string {
   if (e instanceof ChannelClosedError) return `${providerName}'s node closed the channel before it was ready. Try again, or pick another provider.`;
   if (e instanceof WrongNetworkError) return "This Fiber node is not on CKB testnet. Mucelent only pays on testnet.";
   if (e instanceof InsufficientFundsError) return "Not enough CKB on-chain to open the channel.";
+  if (e instanceof UnsupportedTransportError) {
+    return `Your own node can't dial ${providerName}: fnn has no wss transport and ${providerName} publishes no plain TCP address. Use the in-browser node for this provider.`;
+  }
   if (e instanceof InvalidPeerAddressError) return `${providerName} published a peer address we won't dial. Pick another provider.`;
   if (e instanceof FiberUnavailableError) return "Your Fiber node isn't responding. Check it is running, then try again.";
   if (e instanceof Error) return `Something went wrong: ${e.message.slice(0, 300)}`;

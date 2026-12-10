@@ -14,6 +14,7 @@ import {
   InsufficientFundsError,
   InvalidPeerAddressError,
   InvoiceRejectedError,
+  UnsupportedTransportError,
   PaymentHashMismatchError,
   WaitPreimageError,
   POLL_MS,
@@ -231,6 +232,59 @@ describe("openChannel peer address", () => {
       const err = await new FakeNode(store, FAST).openChannel(PROVIDER_A, addr).catch((e: unknown) => e);
       expect(err, addr).toBeInstanceOf(InvalidPeerAddressError);
       expect(store.calls, addr).toHaveLength(0);
+    }
+  });
+});
+
+// ---- Task 18 live finding: a native fnn (BYO) cannot dial /wss ---------------------------
+describe("peer address for a native fnn (bring your own node)", () => {
+  const PEER_ID = "Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw";
+  const WSS = `/dns4/mucelent-a-ws.wyltekindustries.com/tcp/443/wss/p2p/${PEER_ID}`;
+  const TCP = `/ip4/127.0.0.1/tcp/8240/p2p/${PEER_ID}`;
+  const rpc = () => {
+    const r = rpcFetch((m) => {
+      if (m === "list_peers") return { peers: r.calls.some((c) => c.method === "connect_peer") ? [{ pubkey: PROVIDER_A }] : [] };
+      if (m === "list_channels") return { channels: [] };
+      return nodeInfo();
+    });
+    return r;
+  };
+
+  it("the browser node always dials the ws address", () => {
+    const node = new FakeNode(new FakeFiberStore(), FAST);
+    expect(node.peerAddress({ wsAddr: WSS, p2pAddr: TCP })).toBe(WSS);
+    expect(node.peerAddress({ wsAddr: WSS, p2pAddr: null })).toBe(WSS);
+  });
+
+  it("an RpcNode prefers the plain TCP address, else the ws address", () => {
+    const node = new RpcNode("http://127.0.0.1:8252", { fetch: rpc().fn, timing: FAST });
+    expect(node.peerAddress({ wsAddr: WSS, p2pAddr: TCP })).toBe(TCP);
+    expect(node.peerAddress({ wsAddr: WS_A, p2pAddr: null })).toBe(WS_A);
+  });
+
+  it("an RpcNode dials a TCP multiaddr", async () => {
+    const r = rpc();
+    const node = new RpcNode("http://127.0.0.1:8252", { fetch: r.fn, timing: FAST });
+    await node.openChannel(PROVIDER_A, TCP).catch(() => {}); // only the dial matters here
+    expect(r.calls.find((c) => c.method === "connect_peer")?.params).toEqual({ address: TCP });
+  });
+
+  it("an RpcNode refuses /wss and /tls/ws before dialling: fnn has no TLS transport and would fail silently", async () => {
+    for (const addr of [WSS, `/dns4/x.example/tcp/443/tls/ws/p2p/${PEER_ID}`]) {
+      const r = rpc();
+      const node = new RpcNode("http://127.0.0.1:8252", { fetch: r.fn, timing: FAST });
+      const err = await node.openChannel(PROVIDER_A, addr).catch((e: unknown) => e);
+      expect(err, addr).toBeInstanceOf(UnsupportedTransportError);
+      expect(r.calls.filter((c) => c.method === "connect_peer"), addr).toHaveLength(0);
+    }
+  });
+
+  it("an RpcNode still refuses junk and addresses without a peer id", async () => {
+    for (const addr of ["/ip4/127.0.0.1/tcp/8240", "/ip4/127.0.0.1/tcp/0/p2p/" + PEER_ID, "/unix/x/p2p/" + PEER_ID, "tcp://127.0.0.1:8240"]) {
+      const r = rpc();
+      const err = await new RpcNode("http://127.0.0.1:8252", { fetch: r.fn, timing: FAST }).openChannel(PROVIDER_A, addr).catch((e: unknown) => e);
+      expect(err, addr).toBeInstanceOf(InvalidPeerAddressError);
+      expect(r.calls, addr).toHaveLength(0);
     }
   });
 });

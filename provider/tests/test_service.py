@@ -463,10 +463,18 @@ async def test_info_and_cors(env):
         "id": "prov-a", "name": "Provider A", "price_shannons": PRICE, "allowance": 10,
         "costs": {"song": 3, "instrumental": 2, "lyrics": 1}, "kinds": ["song", "instrumental"],
         "fnn_pubkey": "03" + "ab" * 32, "fnn_ws_addr": "/dns4/a.example/tcp/443/wss",
-        "queue_eta_s": 77}
+        "fnn_p2p_addr": None, "queue_eta_s": 77}
     assert r.headers["access-control-allow-origin"] == "http://127.0.0.1:5173"
     r = await env.client.get("/info", headers={"Origin": "https://evil.example"})
     assert "access-control-allow-origin" not in r.headers
+
+
+async def test_info_publishes_p2p_addr_for_native_nodes(env):
+    # A listener's own fnn cannot dial /wss (no TLS transport): it needs the plain TCP address.
+    env.cfg.fnn_p2p_addr = "/ip4/127.0.0.1/tcp/8240/p2p/QmPeer"
+    r = await env.client.get("/info")
+    assert r.json()["fnn_p2p_addr"] == "/ip4/127.0.0.1/tcp/8240/p2p/QmPeer"
+    assert r.json()["fnn_ws_addr"] == "/dns4/a.example/tcp/443/wss"
 
 
 async def test_key_never_logged(env, caplog):

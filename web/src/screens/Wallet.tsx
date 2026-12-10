@@ -152,7 +152,7 @@ export function Wallet({ provider, node: browserNode, onReady, createRpcNode = d
         setNow(Date.now());
         const tick = setInterval(() => setNow(Date.now()), 1_000);
         signal.addEventListener("abort", () => clearInterval(tick), { once: true });
-        node.openChannel(peer.pubkey, peer.wsAddr, DEFAULT_FUNDING_SHANNONS, signal, price).then(
+        node.openChannel(peer.pubkey, node.peerAddress(peer), DEFAULT_FUNDING_SHANNONS, signal, price).then(
           () => send({ type: "opened" }),
           (e: unknown) => send({
             type: "open_failed",

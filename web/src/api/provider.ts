@@ -56,6 +56,8 @@ export interface ProviderInfo {
   kinds: string[];
   fnnPubkey: string | null;
   fnnWsAddr: string | null;
+  /** Plain TCP multiaddr for a listener's own fnn (it cannot dial wss); absent from older providers. */
+  fnnP2pAddr?: string | null;
   queueEtaS: number | null;
 }
 export interface Draft { lyrics: string; style: string }
@@ -159,7 +161,7 @@ export function parseInfo(v: unknown): ProviderInfo {
     id: str(o, "id"), name: str(o, "name"), priceShannons: num(o, "price_shannons"),
     allowance: num(o, "allowance"), costs: numMap(o, "costs"), kinds: strList(o, "kinds"),
     fnnPubkey: nullable(o, "fnn_pubkey", str), fnnWsAddr: nullable(o, "fnn_ws_addr", str),
-    queueEtaS: nullable(o, "queue_eta_s", num),
+    fnnP2pAddr: nullable(o, "fnn_p2p_addr", str), queueEtaS: nullable(o, "queue_eta_s", num),
   };
 }
 
