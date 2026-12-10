@@ -1,0 +1,105 @@
+import pytest
+
+from mucelent_provider import crypto
+from mucelent_provider.store import (
+    IllegalTransition,
+    NoCredits,
+    NotSettled,
+    Store,
+)
+
+
+@pytest.fixture
+def store(tmp_path):
+    return Store(tmp_path / "s.db")
+
+
+def _mk(store):
+    return store.create("idea", "song", "la la", "pop")
+
+
+def _settle(store, rid):
+    for s in ("paid_held", "rendering", "ready", "settled"):
+        store.transition(rid, s)
+
+
+def test_happy_path_transitions(store):
+    r = _mk(store)
+    assert r.state == "invoiced"
+    for s in ("paid_held", "rendering", "ready", "settled"):
+        r = store.transition(r.id, s)
+        assert r.state == s
+    assert store.get(r.id).state == "settled"
+    assert [x.id for x in store.list_in({"settled"})] == [r.id]
+    # restart re-queue
+    r2 = _mk(store)
+    store.transition(r2.id, "paid_held")
+    store.transition(r2.id, "rendering")
+    assert store.transition(r2.id, "paid_held").state == "paid_held"
+
+
+@pytest.mark.parametrize(
+    "start,to",
+    [("invoiced", "settled"), ("settled", "rendering"), ("invoiced", "rendering"),
+     ("cancelled", "paid_held"), ("ready", "cancelled")],
+)
+def test_illegal_transition_raises(store, start, to):
+    r = _mk(store)
+    path = {"invoiced": [], "settled": ["paid_held", "rendering", "ready", "settled"],
+            "cancelled": ["cancelled"], "ready": ["paid_held", "rendering", "ready"]}
+    for s in path[start]:
+        store.transition(r.id, s)
+    with pytest.raises(IllegalTransition):
+        store.transition(r.id, to)
+    assert store.get(r.id).state == start
+
+
+def test_credits_start_at_allowance_and_first_render_free(store):
+    r = _mk(store)
+    assert r.credits_left == 10
+    store.attach_artifact(r.id, 0, "p.mp3", "b.bin", "c.mp3")
+    assert store.get(r.id).credits_left == 10
+    a = store.artifacts(r.id)
+    assert (a[0].iteration, a[0].preview_path, a[0].blob_path, a[0].plain_path) == (
+        0, "p.mp3", "b.bin", "c.mp3")
+
+
+def test_spend_costs_from_config_and_never_negative(store):
+    r = _mk(store)
+    _settle(store, r.id)
+    assert [store.spend(r.id, "song") for _ in range(3)] == [7, 4, 1]
+    with pytest.raises(NoCredits):
+        store.spend(r.id, "song")
+    assert store.get(r.id).credits_left == 1
+    assert store.spend(r.id, "lyrics") == 0
+
+
+def test_spend_custom_costs_and_unknown_action(tmp_path):
+    s = Store(tmp_path / "c.db", costs={"song": 5}, allowance=6)
+    r = s.create("i", "song", "", "")
+    _settle(s, r.id)
+    assert s.spend(r.id, "song") == 1
+    with pytest.raises(ValueError):
+        s.spend(r.id, "nope")
+
+
+def test_spend_only_after_settled(store):
+    r = _mk(store)
+    with pytest.raises(NotSettled):
+        store.spend(r.id, "song")
+    assert store.get(r.id).credits_left == 10
+    assert issubclass(NotSettled, IllegalTransition)
+
+
+def test_key_persists_across_store_reopen(tmp_path):
+    p = tmp_path / "k.db"
+    s = Store(p)
+    r = _mk(s)
+    k = crypto.new_key()
+    s.set_key(r.id, k)
+    s.close()
+    s2 = Store(p)
+    assert s2.key(r.id) == k
+    got = s2.get(r.id)
+    assert got.payment_hash == crypto.payment_hash(k)
+    assert k.hex() not in repr(got) and k.hex() not in repr(s2)
