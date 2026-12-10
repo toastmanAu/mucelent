@@ -160,6 +160,12 @@ async def test_drafts_free_then_429_after_three(env):
     assert env.broker.submitted[0][1] == {"idea": "rain", "kind": "song", "seconds": service.SONG_SECONDS}
 
 
+async def test_instrumental_draft_does_not_send_seconds(env):
+    r = await env.client.post("/drafts", json={"idea": "rain", "kind": "instrumental", "session": "s"})
+    assert r.status_code == 200, r.text
+    assert env.broker.submitted[0] == ("lyrics", {"idea": "rain", "kind": "instrumental"})
+
+
 async def test_draft_times_out_with_504(env, monkeypatch):
     monkeypatch.setattr(service, "DRAFT_TIMEOUT_S", 0.05)
     env.broker.hold = True

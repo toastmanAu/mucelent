@@ -36,6 +36,9 @@ and natural rhyme. Mark every section on its own line with a lowercase tag: [ver
 [bridge] or [outro]. Include at least one [verse] and one [chorus]. No titles, no chords, \
 no stage directions, no text outside the tagged sections. Do not quote or imitate existing songs.
 
+Write every section out in full, with every repeated chorus written out word for word. Never use \
+placeholders such as "(repeat)", "repeat chorus", "x2" or "same as above".
+
 Facts: use only facts you are confident are true. When you are unsure, stay impressionistic, and \
 never invent specific numbers, dates, distances, durations or quotations. A vivid true detail beats \
 an invented precise one."""
@@ -91,6 +94,40 @@ def _normalise_tags(lyrics: str) -> str:
     return SECTION_RE.sub(lambda m: f"[{m.group(1).lower()}]", lyrics).strip()
 
 
+PLACEHOLDER_RE = re.compile(
+    r"^\(?\s*(repeat(\s+(the\s+)?(chorus|verse|bridge|outro))?|chorus|verse|bridge|outro|"
+    r"same\s+as\s+above|[x\u00d7]\s*\d+|\d+\s*[x\u00d7])(\s*[x\u00d7]\s*\d+)?\s*\)?[.!]?$", re.I)
+MIN_SECTION_WORDS = 3
+_SPLIT_RE = re.compile(r"(\[\s*(?:verse|chorus|bridge|outro|intro)\s*\])", re.I)
+
+
+def _is_placeholder(body: str) -> bool:
+    return bool(PLACEHOLDER_RE.match(body.strip()))
+
+
+def _is_full(body: str) -> bool:
+    return len(body.split()) >= MIN_SECTION_WORDS and not _is_placeholder(body)
+
+
+def _expand_placeholders(lyrics: str) -> str:
+    """Replace placeholder sections with the latest full section of the same tag."""
+    parts = _SPLIT_RE.split(lyrics)
+    out, last_full = [parts[0]], {}
+    for i in range(1, len(parts), 2):
+        tag, body = parts[i], parts[i + 1]
+        if _is_full(body):
+            last_full[tag.lower()] = body.strip()
+        elif _is_placeholder(body) and tag.lower() in last_full:
+            body = "\n" + last_full[tag.lower()] + "\n\n"
+        out += [tag, body]
+    return "".join(out).strip()
+
+
+def _sections_all_full(lyrics: str) -> bool:
+    parts = _SPLIT_RE.split(lyrics)
+    return all(_is_full(parts[i + 1]) for i in range(1, len(parts), 2))
+
+
 def _has_required_sections(lyrics: str) -> bool:
     found = {m.group(1).lower() for m in SECTION_RE.finditer(lyrics)}
     return {"verse", "chorus"} <= found
@@ -141,8 +178,8 @@ class TextBackend:
             raise _BadOutput
         if instrumental:
             return {"style": style, "lyrics": ""}
-        lyrics = _normalise_tags(lyrics)
-        if not _has_required_sections(lyrics):
+        lyrics = _expand_placeholders(_normalise_tags(lyrics))
+        if not _has_required_sections(lyrics) or not _sections_all_full(lyrics):
             raise _BadOutput
         return {"style": style, "lyrics": lyrics}
 

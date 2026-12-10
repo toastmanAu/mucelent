@@ -8,7 +8,7 @@ from mucelent_broker.backends import BackendError
 from mucelent_broker.backends.text import TextBackend, structure_for
 
 URL = "http://127.0.0.1:11434"
-GOOD = "[Verse]\nwalking home\n\n[CHORUS]\nsing it loud\n"
+GOOD = "[Verse]\nwalking home tonight\n\n[CHORUS]\nsing it out loud\n"
 
 
 def reply(style, lyrics):
@@ -176,6 +176,59 @@ def test_seconds_out_of_range_or_bad_type_raises(tmp_path, seconds):
     with pytest.raises(BackendError):
         run({"idea": "x", "kind": "song", "seconds": seconds}, tmp_path)
     assert route.call_count == 0
+
+
+FULL = "[verse]\nwalking home tonight\nunder the lamps\n\n[chorus]\nsing it out loud\nlet the whole street hear\n\n"
+
+
+@respx.mock
+@pytest.mark.parametrize("placeholder", ["(repeat)", "Repeat chorus", "(x2)", "\u00d72", "same as above", "(Repeat the chorus)"])
+def test_placeholder_chorus_expanded(tmp_path, placeholder):
+    lyrics = FULL + "[verse]\nmorning comes around\nthe city wakes up\n\n[chorus]\n" + placeholder + "\n"
+    route = respx.post(f"{URL}/api/chat").mock(return_value=reply("pop", lyrics))
+    out = run({"idea": "x", "kind": "song"}, tmp_path)["lyrics"]
+    assert route.call_count == 1
+    assert out.count("sing it out loud\nlet the whole street hear") == 2
+    assert placeholder.strip("()") not in out
+
+
+@respx.mock
+def test_placeholder_without_earlier_full_section_fails(tmp_path):
+    lyrics = "[verse]\nwalking home tonight\nunder the lamps\n\n[chorus]\n(repeat)\n"
+    route = respx.post(f"{URL}/api/chat").mock(return_value=reply("pop", lyrics))
+    with pytest.raises(BackendError):
+        run({"idea": "x", "kind": "song"}, tmp_path)
+    assert route.call_count == 2
+
+
+@respx.mock
+def test_other_tag_placeholder_expands_from_its_own_tag(tmp_path):
+    lyrics = FULL + "[bridge]\nrepeat\n"
+    respx.post(f"{URL}/api/chat").mock(return_value=reply("pop", lyrics))
+    with pytest.raises(BackendError):  # no earlier bridge, must not borrow the chorus
+        run({"idea": "x", "kind": "song"}, tmp_path)
+
+
+@respx.mock
+def test_near_empty_section_fails_then_retry_recovers(tmp_path):
+    short = FULL + "[bridge]\nohh yeah\n"
+    route = respx.post(f"{URL}/api/chat").mock(side_effect=[reply("pop", short), reply("pop", FULL)])
+    assert run({"idea": "x", "kind": "song"}, tmp_path)["lyrics"] == FULL.strip()
+    assert route.call_count == 2
+
+
+@respx.mock
+def test_full_lyrics_unchanged(tmp_path):
+    respx.post(f"{URL}/api/chat").mock(return_value=reply("pop", FULL))
+    assert run({"idea": "x", "kind": "song"}, tmp_path)["lyrics"] == FULL.strip()
+
+
+@respx.mock
+def test_system_prompt_forbids_placeholders(tmp_path):
+    route = respx.post(f"{URL}/api/chat").mock(return_value=reply("pop", GOOD))
+    run({"idea": "x", "kind": "song"}, tmp_path)
+    system = json.loads(route.calls[0].request.content)["messages"][0]["content"]
+    assert "Write every section out in full" in system and "same as above" in system
 
 
 @pytest.mark.live
