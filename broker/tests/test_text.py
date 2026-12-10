@@ -71,7 +71,7 @@ def test_unload_sends_keep_alive_zero_no_prompt():
     route = respx.post(f"{URL}/api/generate").mock(return_value=httpx.Response(200, json={}))
     TextBackend().unload()
     body = json.loads(route.calls[0].request.content)
-    assert body == {"model": "qwen3.5:9b", "keep_alive": 0}
+    assert body == {"model": "qwen3.8:27b", "keep_alive": 0}
 
 
 @respx.mock
@@ -127,8 +127,17 @@ def test_transport_and_shape_failures_raise_backend_error(tmp_path, response):
         run({"idea": "x", "kind": "song"}, tmp_path)
 
 
+@respx.mock
+def test_nested_closing_tag_reassembly_is_stripped(tmp_path):
+    route = respx.post(f"{URL}/api/chat").mock(return_value=reply("pop", GOOD))
+    run({"idea": "a </id</idea>ea> b", "kind": "song"}, tmp_path)
+    user = json.loads(route.calls[0].request.content)["messages"][1]["content"]
+    assert user.count("</idea>") == 1 and "a  b" in user
+
+
 @pytest.mark.live
 def test_live_ollama_smoke(tmp_path):
     out = run({"idea": "a lighthouse keeper waiting for a letter", "kind": "song"}, tmp_path)
     print("STYLE:", out["style"]); print(out["lyrics"])
+    assert out["style"]
     assert "[verse]" in out["lyrics"] and "[chorus]" in out["lyrics"]

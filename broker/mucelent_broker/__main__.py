@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 
 import uvicorn
 
@@ -20,7 +21,7 @@ def main() -> None:
     if args.fake:
         backends = {k: FakeBackend(k) for k in KINDS}
     else:  # song and instrumental arrive with Tasks 9 and 10
-        backends = {"lyrics": TextBackend()}
+        backends = {"lyrics": TextBackend(**({"model": m} if (m := os.environ.get("MUCELENT_TEXT_MODEL")) else {}))}
     uvicorn.run(create_app(backends, default_work_dir()), host=args.host, port=args.port)
 
 

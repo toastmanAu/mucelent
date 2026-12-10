@@ -50,7 +50,10 @@ SYSTEM_INSTRUMENTAL += DATA_RULE
 
 
 def _wrap(tag: str, text: str) -> str:
-    cleaned = re.sub(rf"</\s*{tag}\s*>", "", str(text), flags=re.I)
+    pattern = re.compile(rf"</\s*{tag}\s*>", re.I)
+    cleaned = str(text)
+    while (stripped := pattern.sub("", cleaned)) != cleaned:  # nested reassembly
+        cleaned = stripped
     return f"<{tag}>\n{cleaned}\n</{tag}>"
 
 
@@ -69,9 +72,9 @@ def _has_required_sections(lyrics: str) -> bool:
 
 class TextBackend:
     kind = "lyrics"
-    typical_s = 15  # live run on driveThree: ~13 s cold (load + generate)
+    typical_s = 25  # measured on an RX 7900 XTX with qwen3.8:27b: 24.9 s cold (first load from disk), ~10 s warm; max rounded up
 
-    def __init__(self, model: str = "qwen3.5:9b", url: str = "http://127.0.0.1:11434"):
+    def __init__(self, model: str = "qwen3.8:27b", url: str = "http://127.0.0.1:11434"):
         self.model = model
         self.url = url.rstrip("/")
 
