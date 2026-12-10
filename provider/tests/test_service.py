@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from mucelent_provider import crypto, service
-from mucelent_provider.broker_client import JobNotFound, JobStatus
+from mucelent_provider.broker_client import BrokerError, JobNotFound, JobStatus
 from mucelent_provider.config import ProviderConfig
 from mucelent_provider.fiber_rpc import FiberRpcError
 from mucelent_provider.service import create_app
@@ -75,9 +75,13 @@ class FakeBroker:
         self.fail_kinds: set[str] = set()
         self.hold = False
         self.forget = False
+        self.queued: dict[str, int] = {}
+        self.submit_fails = False
         self.lyrics_result = {"style": "synthpop, 120bpm", "lyrics": "[verse]\nhello"}
 
     async def submit(self, kind, params):
+        if self.submit_fails:
+            raise BrokerError("broker down")
         jid = f"job{len(self.jobs)}"
         self.jobs[jid] = (kind, params)
         self.submitted.append((kind, params))
@@ -103,6 +107,9 @@ class FakeBroker:
     async def queue_eta_s(self):
         return self.eta
 
+    async def queue_load(self):
+        return self.eta, self.queued.get("lyrics", 0)
+
 
 class Env:
     def __init__(self, tmp_path: Path):
@@ -125,10 +132,10 @@ class Env:
         self.svc = self.app.state.service
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url=BASE)
 
-    async def create(self, **over):
+    async def create(self, headers=None, **over):
         body = {"idea": "a song about rain", "kind": "song", "lyrics": "[verse]\nrain",
                 "style": "lofi"} | over
-        r = await self.client.post("/requests", json=body)
+        r = await self.client.post("/requests", json=body, headers=headers)
         assert r.status_code == 200, r.text
         return r.json()
 
@@ -145,19 +152,97 @@ def env(tmp_path):
     return Env(tmp_path)
 
 
-async def test_drafts_free_then_429_after_three(env):
-    body = {"idea": "rain", "kind": "song", "session": "sess-1"}
-    for _ in range(3):
-        r = await env.client.post("/drafts", json=body)
+async def test_drafts_limited_per_ip_not_per_session(env):
+    limit = env.cfg.drafts_per_ip_per_hour
+    assert limit == 6
+    for i in range(limit):  # rotating the client-chosen session id buys nothing
+        r = await env.client.post("/drafts", json={"idea": "rain", "kind": "song", "session": f"s{i}"})
         assert r.status_code == 200, r.text
         assert r.json() == env.broker.lyrics_result
-    r = await env.client.post("/drafts", json=body)
-    assert r.status_code == 429
-    # another session is not affected; nothing was ever invoiced
-    assert (await env.client.post("/drafts", json=body | {"session": "sess-2"})).status_code == 200
+    r = await env.client.post("/drafts", json={"idea": "rain", "kind": "song", "session": "fresh"})
+    assert r.status_code == 429 and r.json() == {"reason": "draft_limit"}
+    # session is optional now (kept only for older web builds)
+    assert (await env.client.post("/drafts", json={"idea": "r", "kind": "song"})).status_code == 429
+    # another client (through the tunnel) is not affected; nothing was ever invoiced
+    r = await env.client.post("/drafts", json={"idea": "rain", "kind": "song"},
+                              headers={"cf-connecting-ip": "203.0.113.9"})
+    assert r.status_code == 200
     assert env.rpc.created == []
-    assert [k for k, _ in env.broker.submitted] == ["lyrics"] * 4
     assert env.broker.submitted[0][1] == {"idea": "rain", "kind": "song", "seconds": service.SONG_SECONDS}
+
+
+async def test_draft_window_is_one_hour(env):
+    clock = _Clock()
+    env.svc._now = clock
+    body = {"idea": "rain", "kind": "song"}
+    for _ in range(env.cfg.drafts_per_ip_per_hour):
+        assert (await env.client.post("/drafts", json=body)).status_code == 200
+    assert (await env.client.post("/drafts", json=body)).status_code == 429
+    clock.t += 3599
+    assert (await env.client.post("/drafts", json=body)).status_code == 429
+    clock.t += 1
+    assert (await env.client.post("/drafts", json=body)).status_code == 200
+
+
+async def test_ipv6_drafts_counted_per_48(env):
+    body = {"idea": "rain", "kind": "song"}
+    for i in range(env.cfg.drafts_per_ip_per_hour):  # a different /64 every time, same /48
+        h = {"cf-connecting-ip": f"2001:db8:abcd:{i:x}::1"}
+        assert (await env.client.post("/drafts", json=body, headers=h)).status_code == 200
+    h = {"cf-connecting-ip": "2001:db8:abcd:ffff::99"}
+    assert (await env.client.post("/drafts", json=body, headers=h)).status_code == 429
+    h = {"cf-connecting-ip": "2001:db8:abce::1"}
+    assert (await env.client.post("/drafts", json=body, headers=h)).status_code == 200
+
+
+async def test_cf_connecting_ip_trusted_only_from_loopback_peer(env):
+    remote = httpx.AsyncClient(transport=httpx.ASGITransport(app=env.app, client=("198.51.100.7", 1)),
+                               base_url=BASE)
+    body = {"idea": "rain", "kind": "song"}
+    for i in range(env.cfg.drafts_per_ip_per_hour):
+        h = {"cf-connecting-ip": f"203.0.113.{i}"}  # forged: ignored, the peer is not loopback
+        assert (await remote.post("/drafts", json=body, headers=h)).status_code == 200
+    r = await remote.post("/drafts", json=body, headers={"cf-connecting-ip": "203.0.113.200"})
+    assert r.status_code == 429
+
+
+async def test_draft_refused_busy_when_lyrics_backlog(env):
+    body = {"idea": "rain", "kind": "song"}
+    env.broker.queued = {"lyrics": 3}
+    r = await env.client.post("/drafts", json=body)
+    assert r.status_code == 503 and r.json() == {"reason": "busy"}
+    assert env.broker.submitted == []
+    env.broker.queued = {"lyrics": 2, "song": 5}
+    assert (await env.client.post("/drafts", json=body)).status_code == 200
+
+
+async def test_draft_refused_busy_when_queue_half_full(env):
+    body = {"idea": "rain", "kind": "song"}
+    env.broker.eta = env.cfg.max_queue_eta_s // 2 + 1
+    assert (await env.client.post("/drafts", json=body)).json() == {"reason": "busy"}
+    env.broker.eta = env.cfg.max_queue_eta_s // 2
+    assert (await env.client.post("/drafts", json=body)).status_code == 200
+
+
+async def test_busy_and_failed_drafts_are_not_counted(env):
+    body = {"idea": "rain", "kind": "song"}
+    env.broker.queued = {"lyrics": 9}
+    for _ in range(10):
+        assert (await env.client.post("/drafts", json=body)).status_code == 503
+    env.broker.queued = {}
+    env.broker.fail_kinds = {"lyrics"}
+    for _ in range(10):  # M-6: draft_failed hands the draft back
+        r = await env.client.post("/drafts", json=body)
+        assert r.status_code == 502 and r.json() == {"reason": "draft_failed"}
+    env.broker.fail_kinds = set()
+    env.broker.submit_fails = True
+    for _ in range(10):  # M-6: broker errors hand it back too
+        r = await env.client.post("/drafts", json=body)
+        assert r.status_code == 502 and r.json() == {"reason": "broker_unavailable"}
+    env.broker.submit_fails = False
+    for _ in range(env.cfg.drafts_per_ip_per_hour):
+        assert (await env.client.post("/drafts", json=body)).status_code == 200
+    assert (await env.client.post("/drafts", json=body)).status_code == 429
 
 
 async def test_instrumental_draft_does_not_send_seconds(env):
@@ -184,7 +269,7 @@ async def test_timed_out_draft_is_not_counted(env, monkeypatch):
     body = {"idea": "x", "kind": "song", "session": "s"}
     assert (await env.client.post("/drafts", json=body)).status_code == 504
     env.broker.hold = False
-    for _ in range(service.DRAFTS_PER_SESSION):
+    for _ in range(env.cfg.drafts_per_ip_per_hour):
         r = await env.client.post("/drafts", json=body)
         assert r.status_code == 200, r.text
     assert (await env.client.post("/drafts", json=body)).status_code == 429
@@ -529,15 +614,35 @@ async def test_ready_request_expires_if_node_timed_out_payment(env):
 async def test_too_many_open_invoices_is_429(env):
     env.cfg = env.cfg.model_copy(update={"max_open_invoices": 2})
     env.build()
-    await env.create()
-    b = await env.create()
+    await env.create(headers={"cf-connecting-ip": "203.0.113.1"})
+    b = await env.create(headers={"cf-connecting-ip": "203.0.113.2"})
     r = await env.client.post("/requests", json={"idea": "x", "kind": "song", "lyrics": "l",
-                                                 "style": "s"})
+                                                 "style": "s"},
+                              headers={"cf-connecting-ip": "203.0.113.3"})
     assert r.status_code == 429 and r.json() == {"reason": "too_many_open"}
     assert len(env.rpc.created) == 2
     env.rpc.invoices[b["payment_hash"]] = "Expired"
     await env.svc.tick()
-    await env.create()  # a slot freed up
+    await env.create(headers={"cf-connecting-ip": "203.0.113.3"})  # a slot freed up
+
+
+async def test_open_unpaid_invoices_capped_per_ip(env):
+    assert env.cfg.max_open_invoices_per_ip == 2
+    a = await env.create()
+    await env.create()
+    r = await env.client.post("/requests", json={"idea": "x", "kind": "song", "lyrics": "l",
+                                                 "style": "s"})
+    assert r.status_code == 429 and r.json() == {"reason": "open_limit"}
+    assert len(env.rpc.created) == 2
+    # someone else (through the tunnel, another /48) still gets an invoice
+    r = await env.client.post("/requests", json={"idea": "x", "kind": "song", "lyrics": "l",
+                                                 "style": "s"},
+                              headers={"cf-connecting-ip": "2001:db8:1::1"})
+    assert r.status_code == 200
+    # paying one frees a slot for the first client
+    env.rpc.invoices[a["payment_hash"]] = "Received"
+    await env.svc.tick()
+    await env.create()
 
 
 async def test_failed_iteration_refunds_credits(env):

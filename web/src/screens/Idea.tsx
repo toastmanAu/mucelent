@@ -1,7 +1,7 @@
 // Step 1: the listener types an idea and picks song or instrumental. One action: write the draft.
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { DraftLimitError, getSessionId, ProviderClient, ProviderError, ProviderHttpError, type Kind } from "../api/provider";
+import { DraftFailedError, DraftLimitError, getSessionId, ProviderBusyError, ProviderClient, ProviderError, ProviderHttpError, type Kind } from "../api/provider";
 import type { Directory } from "../App";
 import type { ProviderEntry } from "../state/flow";
 import type { DraftText } from "./Draft";
@@ -12,7 +12,7 @@ export interface IdeaProps {
   directory: Directory;
   /** First online provider that supports `kind` and still has drafts this session; null if none. */
   drafter: ProviderEntry | null;
-  /** True when providers for `kind` are online but all have hit this session's draft limit. */
+  /** True when providers for `kind` are online but all have hit this hour's draft limit. */
   allLimited: boolean;
   onIdea: (v: string) => void;
   onKind: (k: Kind) => void;
@@ -23,7 +23,7 @@ export interface IdeaProps {
 
 export const MAX_IDEA = 2000;
 export const DRAFT_LIMIT_MESSAGE =
-  "Free drafts are limited to 3 per session with each provider — choose another provider or continue with these lyrics.";
+  "Free drafts are limited to 6 an hour with each provider — choose another provider or continue with these lyrics.";
 
 /**
  * The draft ran out of time: the provider's own 504 (it then hands the draft back), an edge
@@ -39,6 +39,10 @@ function isDraftTimeout(e: unknown): boolean {
 /** One sentence for a failed draft. Never echoes provider text. */
 export function draftErrorMessage(e: unknown, name: string): string {
   if (e instanceof DraftLimitError) return DRAFT_LIMIT_MESSAGE;
+  if (e instanceof ProviderBusyError) return `${name} is busy with paid songs, so free drafts are paused. This draft wasn't counted — try again in a few minutes.`;
+  if (e instanceof DraftFailedError || (e instanceof ProviderError && e.reason === "broker_unavailable")) {
+    return `${name} couldn't write a draft right now. This draft wasn't counted — try again in a moment.`;
+  }
   if (isDraftTimeout(e)) return `${name} took too long to write the draft. This draft wasn't counted — try again.`;
   if (e instanceof ProviderError && e.reason === "unsupported_kind") return `${name} doesn't make that kind of track.`;
   return `${name} couldn't write a draft right now. Try again in a moment.`;
@@ -66,7 +70,7 @@ export function Idea({ idea, kind, directory, drafter, allLimited, onIdea, onKin
       if (ac.signal.aborted) return;
       if (e instanceof DraftLimitError) {
         onLimit(drafter.url); // the next provider (if any) drafts instead
-        setError(`Free drafts are limited to 3 per session with each provider, and ${drafter.info.name} has none left.`);
+        setError(`Free drafts are limited to 6 an hour with each provider, and ${drafter.info.name} has none left for you this hour.`);
       } else {
         setError(draftErrorMessage(e, drafter.info.name));
       }
@@ -104,7 +108,7 @@ export function Idea({ idea, kind, directory, drafter, allLimited, onIdea, onKin
           <p className="body">No provider is online for {kind === "song" ? "songs" : "instrumentals"} right now. Try again in a minute.</p>
         </div>
       )}
-      {allLimited && drafter === null && <p className="body warn" role="status">Free drafts are limited to 3 per session with each provider, and this session has used them all. Try again later.</p>}
+      {allLimited && drafter === null && <p className="body warn" role="status">Free drafts are limited to 6 an hour with each provider, and you've used them all this hour. Try again later.</p>}
       {drafter && <p className="help">The draft is written by <span className="name">{drafter.info.name}</span>. Drafts are free.</p>}
       {error && <p className="error-text" role="alert">{error}</p>}
       <div className="actions">

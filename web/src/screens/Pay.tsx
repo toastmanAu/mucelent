@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   BrokerUnavailableError, FiberUnavailableError as ProviderFiberUnavailable, ProviderClient, QueueFullError,
-  TooManyOpenError, UnsupportedKindError, type CreateRequestInput, type CreatedRequest,
+  OpenLimitError, TooManyOpenError, UnsupportedKindError, type CreateRequestInput, type CreatedRequest,
 } from "../api/provider";
 import { InvoiceRejectedError, PaymentHashMismatchError, type ListenerNode } from "../fiber/ListenerNode";
 import { checkInvoice, type Job, type ProviderEntry } from "../state/flow";
@@ -40,8 +40,9 @@ type PayState =
   | { kind: "refused"; message: string; queueFull: boolean }
   | { kind: "paying"; created: CreatedRequest; amount: bigint; step: string };
 
-function createErrorMessage(e: unknown, name: string): Prepared {
+export function createErrorMessage(e: unknown, name: string): Prepared {
   if (e instanceof QueueFullError) return { ok: false, queueFull: true, message: `${name}'s queue is full right now. Pick another provider.` };
+  if (e instanceof OpenLimitError) return { ok: false, queueFull: false, message: `You already have unpaid invoices open with ${name}. Pay one, or wait about 10 minutes for them to lapse.` };
   if (e instanceof TooManyOpenError) return { ok: false, queueFull: false, message: `${name} has too many unpaid requests right now. Try again in a few minutes.` };
   if (e instanceof ProviderFiberUnavailable) return { ok: false, queueFull: false, message: `${name}'s Fiber node isn't answering, so it can't make an invoice. Try again or pick another provider.` };
   if (e instanceof BrokerUnavailableError) return { ok: false, queueFull: false, message: `${name}'s GPU isn't available right now. Pick another provider.` };

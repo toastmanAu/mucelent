@@ -25,7 +25,13 @@ class ProviderConfig(BaseModel):
     costs: dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_COSTS))
     kinds: list[Literal["song", "instrumental"]]
     max_queue_eta_s: int = 1800
-    max_open_invoices: int = Field(default=20, gt=0)
+    max_open_invoices: int = Field(default=20, gt=0)  # global cap on open unpaid invoices
+    # Per client (IPv4 address or IPv6 /48; CF-Connecting-IP from cloudflared on loopback).
+    max_open_invoices_per_ip: int = Field(default=2, gt=0)
+    drafts_per_ip_per_hour: int = Field(default=6, gt=0)
+    # A draft is refused (503 busy) while more lyrics jobs than this already wait at the broker,
+    # or while the broker's queue ETA is above half of max_queue_eta_s: paid work comes first.
+    max_queued_lyrics: int = Field(default=2, ge=0)
     broker_url: str
     data_dir: str
     site_origin: str = "http://127.0.0.1:5173"

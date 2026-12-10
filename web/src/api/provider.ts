@@ -33,6 +33,10 @@ export class QueueFullError extends ProviderHttpError {
   constructor(readonly queueEtaS: number) { super(503, "queue_full"); }
 }
 export class TooManyOpenError extends ProviderHttpError { constructor() { super(429, "too_many_open"); } }
+/** This client (address) already holds the provider's per-client maximum of unpaid invoices. */
+export class OpenLimitError extends ProviderHttpError { constructor() { super(429, "open_limit"); } }
+/** Drafts are paused while paid work is queued; the draft was not counted. */
+export class ProviderBusyError extends ProviderHttpError { constructor() { super(503, "busy"); } }
 export class FiberUnavailableError extends ProviderHttpError { constructor() { super(502, "fiber_unavailable"); } }
 export class NoCreditsError extends ProviderHttpError { constructor() { super(402, "no_credits"); } }
 export class NotSettledError extends ProviderHttpError { constructor() { super(409, "not_settled"); } }
@@ -187,7 +191,10 @@ function parseRequestView(base: string, v: unknown): RequestView {
 
 // ---- session id --------------------------------------------------------------------
 
-/** One random id per browser session; the provider uses it to rate-limit drafts. */
+/**
+ * One random id per browser session. Still sent with drafts for compatibility, but it grants
+ * nothing: providers limit drafts per client address.
+ */
 export function getSessionId(): string {
   const existing = sessionStorage.getItem(SESSION_KEY);
   if (existing) return existing;
@@ -301,6 +308,8 @@ export class ProviderClient {
         return new QueueFullError(typeof eta === "number" && Number.isFinite(eta) ? eta : 0);
       }
       case "429 too_many_open": return new TooManyOpenError();
+      case "429 open_limit": return new OpenLimitError();
+      case "503 busy": return new ProviderBusyError();
       case "429 draft_limit": return new DraftLimitError();
       case "502 fiber_unavailable": return new FiberUnavailableError();
       case "502 draft_failed": return new DraftFailedError();

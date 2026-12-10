@@ -43,3 +43,20 @@ async def test_eta_and_transport_errors():
     respx.get(f"{URL}/jobs/bad").mock(return_value=httpx.Response(200, json={"state": "weird"}))
     with pytest.raises(BrokerError):
         await BrokerClient(URL).status("bad")
+
+
+@respx.mock
+async def test_queued_lyrics_reads_queued_counts():
+    respx.get(f"{URL}/eta").mock(return_value=httpx.Response(
+        200, json={"eta_s": 42, "queued": {"lyrics": 3, "song": 1}}))
+    assert await BrokerClient(URL).queue_load() == (42, 3)
+
+
+@respx.mock
+async def test_queued_lyrics_missing_counts_is_zero_but_bad_counts_are_errors():
+    respx.get(f"{URL}/eta").mock(return_value=httpx.Response(200, json={"eta_s": 5}))
+    assert await BrokerClient(URL).queue_load() == (5, 0)
+    respx.get(f"{URL}/eta").mock(return_value=httpx.Response(
+        200, json={"eta_s": 5, "queued": {"lyrics": "x"}}))
+    with pytest.raises(BrokerError):
+        await BrokerClient(URL).queue_load()

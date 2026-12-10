@@ -75,3 +75,17 @@ class BrokerClient:
         if not isinstance(eta, int) or isinstance(eta, bool):
             raise BrokerError("broker eta: eta_s is not an integer")
         return eta
+
+    async def queue_load(self) -> tuple[int, int]:
+        """(total queue ETA in seconds, number of queued lyrics jobs)."""
+        body = await self._request("GET", "/eta")
+        eta = body.get("eta_s")
+        if not isinstance(eta, int) or isinstance(eta, bool):
+            raise BrokerError("broker eta: eta_s is not an integer")
+        queued = body.get("queued", {})  # absent from an older broker: no backlog known
+        if not isinstance(queued, dict):
+            raise BrokerError("broker eta: queued is not an object")
+        lyrics = queued.get("lyrics", 0)
+        if not isinstance(lyrics, int) or isinstance(lyrics, bool) or lyrics < 0:
+            raise BrokerError("broker eta: queued lyrics is not a count")
+        return eta, lyrics

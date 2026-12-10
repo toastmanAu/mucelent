@@ -1,5 +1,5 @@
-// Step 2: the provider's draft, editable. Free drafts are limited per session by each provider
-// (service.py DRAFTS_PER_SESSION); the provider does not say how many are left, so no count is
+// Step 2: the provider's draft, editable. Free drafts are limited per client, per hour, by each provider
+// (drafts_per_ip_per_hour in provider config); the provider does not say how many are left, so no count is
 // shown. One primary action: choose who renders it.
 
 import { useEffect, useRef, useState } from "react";
@@ -89,7 +89,7 @@ export function Draft({ idea, kind, draft, draftBy, drafter, onChange, onLimit, 
         <button type="button" className="btn btn-secondary" disabled={busy || !drafter} onClick={() => void redraft()}>{redraftLabel}</button>
         <button type="button" className="btn btn-ghost" onClick={onBack}>Change idea</button>
       </div>
-      <p className="help">Free drafts are limited per session.</p>
+      <p className="help">Free drafts are limited to 6 an hour with each provider.</p>
     </section>
   );
 }

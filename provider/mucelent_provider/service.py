@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI
+from fastapi import Request as HttpRequest
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,6 +32,7 @@ from . import crypto
 from .broker_client import BrokerClient, BrokerError, JobNotFound, JobStatus
 from .config import ProviderConfig
 from .fiber_rpc import FiberRpc, FiberRpcError
+from .limits import SlidingQuota, client_key
 from .media import encode_full, make_preview
 from .store import NoCredits, NotFound, NotSettled, Request, Store
 
@@ -47,12 +49,10 @@ MAX_FINALIZE_ATTEMPTS = 3
 # released. Long enough to ride out a broker restart (systemd restarts it within ~5 s; the
 # lost job is then resubmitted), far shorter than the hold invoice's TLC lifetime.
 BROKER_LOSS_S = 60.0
-DRAFTS_PER_SESSION = 3
 DRAFT_POLL_S = 0.5
 # Under Cloudflare's ~100 s origin timeout (HTTP 524), so the listener gets our 504 and the
 # draft is handed back (not counted) instead of an edge error.
 DRAFT_TIMEOUT_S = 90.0
-MAX_DRAFT_SESSIONS = 10_000
 
 _FILE_NAME = re.compile(r"^[0-9a-f]{32}-\d{1,4}(-preview)?\.(ogg|muc)$")
 _MEDIA_TYPES = {".ogg": "audio/ogg", ".muc": "application/octet-stream"}
@@ -106,7 +106,9 @@ class ProviderService:
         self._cancel_pending: set[str] = set()
         self._finalize_failures: dict[str, int] = {}
         self._broker_down_since: dict[str, float] = {}  # request id -> first failed broker call
-        self._drafts: dict[tuple[str, str], int] = {}
+        self._drafts = SlidingQuota(cfg.drafts_per_ip_per_hour)
+        self._open_by_client: dict[str, set[str]] = {}  # client key -> request ids invoiced
+        self._now = time.monotonic
         self._tick_lock = asyncio.Lock()
         self._pubkey: str | None = None
 
@@ -408,21 +410,31 @@ class ProviderService:
     def track_iteration(self, rid: str, n: int, job: str, action: str) -> None:
         self._iter_jobs[(rid, n)] = (job, action)
 
-    def take_draft(self, session: str) -> bool:
-        key = (session, self.cfg.id)
-        used = self._drafts.get(key, 0)
-        if used >= DRAFTS_PER_SESSION:
-            return False
-        if key not in self._drafts and len(self._drafts) >= MAX_DRAFT_SESSIONS:
-            self._drafts.pop(next(iter(self._drafts)))
-        self._drafts[key] = used + 1
-        return True
+    def take_draft(self, client: str) -> bool:
+        return self._drafts.take(client, self._now())
 
-    def give_back_draft(self, session: str) -> None:
-        """A draft that produced nothing (timed out) does not count against the session."""
-        key = (session, self.cfg.id)
-        if self._drafts.get(key, 0) > 0:
-            self._drafts[key] -= 1
+    def give_back_draft(self, client: str) -> None:
+        """A draft that produced nothing (timed out, failed) does not count against the client."""
+        self._drafts.give_back(client)
+
+    def open_invoices_of(self, client: str) -> int:
+        """Unpaid invoices this client holds open (in memory: a restart forgets them)."""
+        rids = self._open_by_client.get(client, set())
+        still = set()
+        for rid in rids:
+            try:
+                if self.store.get(rid).state == "invoiced":
+                    still.add(rid)
+            except NotFound:
+                pass
+        if still:
+            self._open_by_client[client] = still
+        else:
+            self._open_by_client.pop(client, None)
+        return len(still)
+
+    def note_open_invoice(self, client: str, rid: str) -> None:
+        self._open_by_client.setdefault(client, set()).add(rid)
 
 
 # ---- HTTP ----------------------------------------------------------------------
@@ -434,7 +446,8 @@ class _Body(BaseModel):
 class DraftBody(_Body):
     idea: str = Field(min_length=1, max_length=2000)
     kind: Literal["song", "instrumental"]
-    session: str = Field(min_length=1, max_length=128)
+    # Accepted for older web builds; grants nothing. Drafts are limited per client address.
+    session: str | None = Field(default=None, max_length=128)
 
 
 class RequestBody(_Body):
@@ -483,11 +496,23 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
                 "fnn_pubkey": await svc.pubkey(), "fnn_ws_addr": cfg.fnn_ws_addr,
                 "fnn_p2p_addr": cfg.fnn_p2p_addr, "queue_eta_s": eta}
 
+    def _client(request: HttpRequest) -> str:
+        peer = request.client.host if request.client else None
+        return client_key(peer, request.headers.get("cf-connecting-ip"))
+
     @app.post("/drafts")
-    async def drafts(body: DraftBody):
+    async def drafts(body: DraftBody, request: HttpRequest):
         if body.kind not in cfg.kinds:
             return _reason(400, "unsupported_kind")
-        if not svc.take_draft(body.session):
+        try:
+            eta, queued_lyrics = await broker.queue_load()
+        except BrokerError as e:
+            log.warning("draft refused, broker unreachable: %s", e)
+            return _reason(502, "broker_unavailable")
+        if queued_lyrics > cfg.max_queued_lyrics or eta > cfg.max_queue_eta_s / 2:
+            return _reason(503, "busy")  # paid renders come first; nothing counted
+        client = _client(request)
+        if not svc.take_draft(client):
             return _reason(429, "draft_limit")
         try:
             params = {"idea": body.idea, "kind": body.kind}
@@ -501,17 +526,19 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
                     lyrics, style = _read_lyrics_result(st.result_path)
                     return {"lyrics": lyrics, "style": style}
                 if st.state == "failed":
+                    svc.give_back_draft(client)
                     return _reason(502, "draft_failed")
                 if time.monotonic() >= deadline:
-                    svc.give_back_draft(body.session)
+                    svc.give_back_draft(client)
                     return _reason(504, "draft_timeout")
                 await asyncio.sleep(svc.draft_poll_s)
         except (BrokerError, OSError, ValueError) as e:
             log.warning("draft failed: %s", e)
+            svc.give_back_draft(client)
             return _reason(502, "broker_unavailable")
 
     @app.post("/requests")
-    async def create_request(body: RequestBody):
+    async def create_request(body: RequestBody, request: HttpRequest):
         if body.kind not in cfg.kinds:
             return _reason(400, "unsupported_kind")
         try:
@@ -521,9 +548,13 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
         if eta > cfg.max_queue_eta_s:
             return _reason(503, "queue_full", queue_eta_s=eta)
         # Checked with no await before create, so concurrent posts cannot overshoot the cap.
+        client = _client(request)
+        if svc.open_invoices_of(client) >= cfg.max_open_invoices_per_ip:
+            return _reason(429, "open_limit")
         if len(store.list_in({"invoiced"})) >= cfg.max_open_invoices:
             return _reason(429, "too_many_open")
         r = store.create(body.idea, body.kind, body.lyrics, body.style)
+        svc.note_open_invoice(client, r.id)
         store.record_iteration(r.id, 0, body.kind, body.lyrics, body.style)
         k = crypto.new_key()
         store.set_key(r.id, k)  # exactly once, before invoicing
@@ -616,7 +647,9 @@ def main() -> None:
     store = Store(data / "provider.db", allowance=cfg.allowance, costs=cfg.costs)
     rpc = FiberRpc(cfg.fnn_rpc_url, os.environ.get("MUCELENT_FNN_TOKEN"))
     app = create_app(cfg, rpc, BrokerClient(cfg.broker_url), store)
-    uvicorn.run(app, host=args.host, port=args.port)
+    # proxy_headers off: the client address is read by limits.client_key, which trusts only
+    # CF-Connecting-IP from a loopback peer. uvicorn's X-Forwarded-For rewrite must not run first.
+    uvicorn.run(app, host=args.host, port=args.port, proxy_headers=False)
 
 
 if __name__ == "__main__":

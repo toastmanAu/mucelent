@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BrokerUnavailableError, DraftFailedError, DraftLimitError, DraftTimeoutError, NotFoundError,
   ProviderError, UnsupportedKindError, FiberUnavailableError, NoCreditsError, NotSettledError, ProviderClient, ProviderHttpError,
-  ProviderProtocolError, QueueFullError, TooManyOpenError, getSessionId,
+  ProviderProtocolError, QueueFullError, TooManyOpenError, getSessionId, OpenLimitError, ProviderBusyError,
 } from "./provider";
 
 const BASE = "https://prov.example";
@@ -198,6 +198,8 @@ describe("typed errors for every provider reason", () => {
     [409, "not_settled", NotSettledError],
     [429, "draft_limit", DraftLimitError],
     [429, "too_many_open", TooManyOpenError],
+    [429, "open_limit", OpenLimitError],
+    [503, "busy", ProviderBusyError],
     [502, "broker_unavailable", BrokerUnavailableError],
     [502, "draft_failed", DraftFailedError],
     [502, "fiber_unavailable", FiberUnavailableError],

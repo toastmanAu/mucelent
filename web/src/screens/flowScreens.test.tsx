@@ -9,8 +9,8 @@ import { JobScreen } from "./Job";
 import { JobGate } from "./JobGate";
 import { Draft } from "./Draft";
 import { Idea, draftErrorMessage } from "./Idea";
-import { DraftFailedError, DraftTimeoutError, ProviderHttpError } from "../api/provider";
-import { Pay } from "./Pay";
+import { DraftFailedError, DraftTimeoutError, OpenLimitError, ProviderBusyError, ProviderHttpError } from "../api/provider";
+import { createErrorMessage, Pay } from "./Pay";
 
 const FAST: Partial<NodeTiming> = { pollMs: 2, maxBackoffMs: 10, channelReadyTimeoutMs: 2_000, peerConnectTimeoutMs: 500 };
 const H = "0x" + "ab".repeat(32);
@@ -179,7 +179,7 @@ describe("draft limit", () => {
       onChange={() => {}} onLimit={onLimit} onBack={() => {}} onNext={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "Redraft" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Free drafts are limited to 3 per session with each provider — choose another provider or continue with these lyrics.");
+      "Free drafts are limited to 6 an hour with each provider — choose another provider or continue with these lyrics.");
     expect(onLimit).toHaveBeenCalledWith(BASE);
     // No per-song count is claimed; the provider doesn't report one.
     expect(screen.queryByText(/left\)/)).toBeNull();
@@ -189,7 +189,7 @@ describe("draft limit", () => {
     render(<Idea idea="x" kind="song" directory={{ status: "ok", entries: [entry] }} drafter={null} allLimited
       onIdea={() => {}} onKind={() => {}} onDrafted={() => {}} onLimit={() => {}} />);
     expect((screen.getByRole("button", { name: "Write the draft" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(/limited to 3 per session/)).toBeTruthy();
+    expect(screen.getByText(/limited to 6 an hour/)).toBeTruthy();
     expect(screen.queryByText(/No provider is online/)).toBeNull();
   });
 });
@@ -243,7 +243,18 @@ describe("draft timeout copy", () => {
       expect(draftErrorMessage(e, "Night Owl Studio")).toBe(TIMED_OUT);
     }
   });
-  it("a provider-reported failure is not called uncounted", () => {
-    expect(draftErrorMessage(new DraftFailedError(), "Night Owl Studio")).not.toMatch(/counted/);
+  it("a provider-reported failure or a busy provider is handed back, and says so", () => {
+    expect(draftErrorMessage(new DraftFailedError(), "Night Owl Studio")).toBe(
+      "Night Owl Studio couldn't write a draft right now. This draft wasn't counted — try again in a moment.");
+    expect(draftErrorMessage(new ProviderBusyError(), "Night Owl Studio")).toBe(
+      "Night Owl Studio is busy with paid songs, so free drafts are paused. This draft wasn't counted — try again in a few minutes.");
+  });
+});
+
+describe("invoice refusal copy", () => {
+  it("a per-client open-invoice limit tells the listener what to do", () => {
+    const m = createErrorMessage(new OpenLimitError(), "Night Owl Studio");
+    expect(m).toEqual({ ok: false, queueFull: false,
+      message: "You already have unpaid invoices open with Night Owl Studio. Pay one, or wait about 10 minutes for them to lapse." });
   });
 });
