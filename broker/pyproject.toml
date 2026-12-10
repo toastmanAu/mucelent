@@ -29,6 +29,9 @@ packages = ["mucelent_broker"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-m \"not live\""
-markers = ["live: needs a real Ollama on 127.0.0.1:11434 (run with -m live)"]
+markers = [
+    "live: needs real local services or models (run with -m live)",
+    "gpu: needs the GPU and the YuE2 venv (run with -m \"live and gpu\")",
+]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

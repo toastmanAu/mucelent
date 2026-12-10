@@ -7,9 +7,19 @@ import uvicorn
 
 from .app import create_app, default_work_dir
 from .backends.text import TextBackend
+from .backends.yue2 import Yue2Backend
 from .fake import FakeBackend
 
 KINDS = ("lyrics", "song", "instrumental")
+
+
+def real_backends() -> dict:
+    """GPU backends. Model overrides: MUCELENT_TEXT_MODEL, MUCELENT_YUE2_MODEL (id or local path)."""
+    text_model = os.environ.get("MUCELENT_TEXT_MODEL")
+    return {
+        "lyrics": TextBackend(**({"model": text_model} if text_model else {})),
+        "song": Yue2Backend(),  # reads MUCELENT_YUE2_MODEL and MUCELENT_VENV_ROOT itself
+    }
 
 
 def main() -> None:
@@ -20,8 +30,8 @@ def main() -> None:
     args = p.parse_args()
     if args.fake:
         backends = {k: FakeBackend(k) for k in KINDS}
-    else:  # song and instrumental arrive with Tasks 9 and 10
-        backends = {"lyrics": TextBackend(**({"model": m} if (m := os.environ.get("MUCELENT_TEXT_MODEL")) else {}))}
+    else:  # instrumental arrives with Task 10
+        backends = real_backends()
     uvicorn.run(create_app(backends, default_work_dir()), host=args.host, port=args.port)
 
 
