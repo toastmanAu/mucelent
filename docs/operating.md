@@ -129,6 +129,76 @@ provider invoice `Cancelled`, no TLC left on the channel (provider 60 / browser 
 settled 20 CKB payments). Broker started again: a real draft went through it 17 s later and both providers
 listed online. Screenshots `drill-*.png`; the pre-fix run is in `drill1-before-fix/`.
 
+## Bring-your-own node (2026-12-11, local site, CKB testnet)
+
+The listener pays from their own `fnn` over JSON-RPC (`web/src/fiber/RpcNode.ts`) instead of the
+in-browser node: Wallet screen, "Use my own node", RPC URL, Connect.
+
+**Setup of the test listener node** (a fixture, not a systemd unit; started and stopped by hand):
+
+```bash
+D=~/.local/share/mucelent/fnn/listener
+mkdir -p $D/ckb && chmod 700 $D && umask 077
+openssl rand -hex 24 > $D/password      # FIBER_SECRET_KEY_PASSWORD, read by run.sh
+openssl rand -hex 32 > $D/ckb/key        # plain hex wallet key; fnn encrypts it on first start
+ops/fnn/run.sh listener                  # pid in $D/fnn.pid, log in $D/log/fnn.log
+kill "$(cat $D/fnn.pid)"                 # stop by PID when done (never pkill -f)
+```
+
+`ops/fnn/listener/config.yml` is provider-a's config with: P2P `127.0.0.1:8242`, RPC `127.0.0.1:8252`
+(no auth; loopback only), no auto-accept, and **CORS for the site origin** (`rpc.cors_enabled: true`,
+`cors_allowed_origins: ["http://127.0.0.1:8480"]`). The browser calls the node's RPC cross-origin, so
+without CORS every call fails; a preflight from another origin gets no `access-control-allow-origin`.
+
+Driver: `node scripts/live/byo.mjs` (fresh profile `~/.local/share/mucelent/byo-browser`): idea ->
+draft -> Night Owl Studio -> switch to own node -> top-up -> channel -> pay -> reload 20 s into the
+render -> Reconnect -> unlock. Screenshots and console: `/data/mucelent/samples/byo/` (not committed).
+
+**Finding (run 1, before the fix): a native `fnn` cannot dial `/wss`.** The provider advertised only
+its Cloudflare `wss` address. The listener's `connect_peer` to it returned `null` (success) and then
+never connected (no log line at INFO); the wallet gave up after 30 s with "Couldn't reach Night Owl
+Studio's Fiber node. It may be offline", which was wrong: the provider was fine. fnn's native build
+has tentacle `ws` but no TLS transport. `/ip4/127.0.0.1/tcp/8240/ws/...` and `/dns4/localhost/.../ws`
+both connected, so the problem is `wss`, not DNS. No channel was opened, nothing was spent beyond the
+top-up. Screenshots in `run1-before-fix/`.
+
+**Fix:** commit "fix: a listener's own fnn dials the provider over plain TCP, never wss". Providers
+publish an optional `fnn_p2p_addr` (plain TCP multiaddr) in `/info`; `RpcNode` dials it (else a `/ws`
+address) and refuses `/wss` and `/tls/ws` up front with a plain message, instead of a silent 30 s
+timeout. The in-browser node still dials only ws/wss.
+
+**Run 2 (after the fix)**, same listener node:
+
+| what | value |
+|---|---|
+| listener node pubkey | `02ed4eb3efd82d71b6c8d6797a36f84456063967ae4adce89cc0be2382c92798df` (fnn v0.11.0-rc2, `b6f722f`) |
+| top-up tx (1,000 CKB, real faucet via `/api/topup` from the app, run 1) | `0xdfb24bd88dea8e3a6750a2b7a9c35bc677b3a167ee9b096ef82f206a9ba2b4d2` (committed, block 23,343,486) |
+| channel id (500 CKB, listener -> provider-a) | `0xc1abe3fb5c1bfa7b2ad2953f5a80cbf7d20f846c8316b4ad34e3aae925447b2a` |
+| funding tx | `0xfabc6b7406541a30f442eb958bd29f064370f46e2838388f4bddd26971e89c78` (index 0, committed, block 23,343,529) |
+| peer address used | `/ip4/127.0.0.1/tcp/8240/p2p/Qmd2hM…` (plain TCP, from `fnn_p2p_addr`) |
+| payment hash (20 CKB hold invoice) | `0x50bf6bfa0ce1b3a6bc1c5c1993e73fb6619c1118aff08654d455f5903c0dd41e` (provider request `settled`) |
+| listener `get_payment` | `Success`, `payment_preimage` present, sha256(preimage) == payment hash (checked; value not recorded), fee 0 |
+| channel after | listener 380 CKB / provider 20 CKB |
+
+Timings (driver clock, run 2; the top-up was in run 1):
+
+| step | time |
+|---|---:|
+| idea -> draft written | 11 s |
+| "Use my own node" + Connect -> wallet on the listener node | 1 s |
+| "Top me up" -> faucet tx returned (run 1) | 1 s |
+| broadcast -> funds seen, channel open starts (run 1) | 15 s |
+| "Open channel" -> ChannelReady / pay screen | 59 s |
+| "Pay 20 CKB" -> "Rendering your song" | 2 s |
+| reload 20 s into the render -> "Reconnect your node" | < 1 s |
+| Connect -> Unlocked (render finished, settle, key, decrypt) | 86 s |
+| pay -> payment settled on the listener node | 107 s |
+| **idea -> unlocked (run 2)** | **181 s** |
+
+**Resume on reload:** worked. After the reload the app went straight to "Reconnect your node" (one
+open request) with the URL prefilled (`http://127.0.0.1:8252/`) and the token field empty (never
+stored). Connect -> the job screen picked up the render on the listener node and unlocked.
+
 ## Reboot check
 
 `systemctl --user is-enabled` reports all seven units `enabled`; Linger is on. Stopping and starting all
@@ -153,5 +223,9 @@ back on 127.0.0.1 a few seconds later, the tunnel re-registered. Only 8240/8241 
   auto-contributes is exactly its channel reserve (its shutdown cell's occupied capacity plus the
   minimum shutdown fee, fnn `fee.rs`), so none of it is spendable. It comes back on close. Receiving
   payments needs no local balance.
+- Bring-your-own node: `fnn_p2p_addr` is loopback (`/ip4/127.0.0.1/tcp/824x/...`), like `public_url`, so
+  only a listener fnn on this machine can use it; it needs a public host:port with the public step. The
+  listener's fnn must allow the site origin through `rpc.cors_*`. On the Wallet screen the in-browser
+  node still starts (and creates its key) before the switch to your own node.
 - Drafts: the provider gives up after 90 s (inside Cloudflare's ~100 s 524) and does not count a
   timed-out draft; the browser waits 110 s.

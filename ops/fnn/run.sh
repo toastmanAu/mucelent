@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ops/fnn/run.sh provider-a|provider-b  (starts fnn in background, logs under the node data dir)
+# Usage: ops/fnn/run.sh provider-a|provider-b|listener  (starts fnn in background, logs under the node data dir)
 set -euo pipefail
 name="${1:?node name, e.g. provider-a}"
 here="$(cd "$(dirname "$0")" && pwd)"
