@@ -54,7 +54,8 @@ class Yue2Backend:
         self._grace_s = grace_s
         self._proc: subprocess.Popen | None = None
         self._lines: queue.Queue = queue.Queue()
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()   # serialises load() and run(); held for a whole job
+        self._life = threading.Lock()   # guards self._proc only; never held while waiting
 
     @property
     def pid(self) -> int | None:
@@ -75,38 +76,43 @@ class Yue2Backend:
             env = {**os.environ, "HF_HOME": os.environ.get("HF_HOME", "/data/huggingface-cache"),
                    "HF_HUB_OFFLINE": "1", **self._env}
             try:
-                self._proc = subprocess.Popen(
+                proc = subprocess.Popen(
                     self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None,
                     text=True, bufsize=1, env=env, start_new_session=True)
             except OSError as exc:
-                self._proc = None
                 raise BackendError(f"YuE2 runner failed to start: {exc}") from exc
             self._lines = queue.Queue()
-            threading.Thread(target=self._pump, args=(self._proc, self._lines),
+            with self._life:
+                self._proc = proc
+            threading.Thread(target=self._pump, args=(proc, self._lines),
                              name="yue2-stdout", daemon=True).start()
             try:
                 self._expect(lambda m: m.get("ready") is True, self._ready_timeout_s, "ready")
             except BackendError:
                 self._stop()
                 raise
-            log.info("YuE2 runner ready (pid %s, model %s)", self._proc.pid, self.model)
+            log.info("YuE2 runner ready (pid %s, model %s)", proc.pid, self.model)
 
     def unload(self) -> None:
-        with self._lock:
-            self._stop()
+        """End the runner now, even mid-job: does not wait for the run lock.
+
+        An in-flight run() sees the process die and raises BackendError.
+        """
+        self._stop()
 
     def run(self, params: dict, out_dir: Path) -> Path:
         job = self._job(params, Path(out_dir))
         with self._lock:
-            if self._proc is None or self._proc.poll() is not None:
-                self._reap()
+            proc = self._proc
+            if proc is None or proc.poll() is not None:
+                self._reap(proc)
                 raise BackendError("YuE2 runner is not loaded")
             try:
-                self._proc.stdin.write(json.dumps(job) + "\n")
-                self._proc.stdin.flush()
+                proc.stdin.write(json.dumps(job) + "\n")
+                proc.stdin.flush()
                 result = self._expect(lambda m: m.get("id") == job["id"] and "ok" in m,
                                       self.run_timeout(job["seconds"]), "a result")
-            except (BackendError, OSError) as exc:
+            except (BackendError, OSError, ValueError) as exc:  # ValueError: stdin closed by unload()
                 self._stop()
                 if isinstance(exc, BackendError):
                     raise
@@ -157,7 +163,8 @@ class Yue2Backend:
             if line is None:
                 raise BackendError(f"YuE2 runner timed out after {timeout_s:.0f}s waiting for {what}")
             if line is _EOF:
-                code = self._proc.returncode if self._proc and self._wait(self._proc, self._grace_s) else None
+                proc = self._proc
+                code = proc.returncode if proc is not None and self._wait(proc, self._grace_s) else None
                 raise BackendError(f"YuE2 runner exited (code {code}) while waiting for {what}")
             try:
                 msg = json.loads(line)
@@ -168,8 +175,12 @@ class Yue2Backend:
             log.warning("YuE2 runner: skipping unexpected stdout line %r", line[:200])
 
     def _stop(self) -> None:
-        """End the runner and its process group. Raises if it cannot prove they are gone."""
-        proc = self._proc
+        """End the runner and its process group. Raises if it cannot prove they are gone.
+
+        Safe to call from any thread, with or without the run lock held.
+        """
+        with self._life:
+            proc = self._proc
         if proc is None:
             return
         if proc.poll() is None:
@@ -184,10 +195,15 @@ class Yue2Backend:
                     if not self._wait(proc, 10.0):
                         raise BackendError(f"YuE2 runner pid {proc.pid} survived SIGKILL; GPU may be held")
         self._signal_group(proc, signal.SIGKILL)  # stray children of the runner, if any
-        self._reap()
+        self._reap(proc)
 
-    def _reap(self) -> None:
-        proc, self._proc = self._proc, None
+    def _reap(self, proc: subprocess.Popen | None = None) -> None:
+        """Forget `proc` (default: the current process) and close its pipes."""
+        with self._life:
+            if proc is None:
+                proc = self._proc
+            if self._proc is proc:
+                self._proc = None
         if proc is not None:
             for stream in (proc.stdin, proc.stdout):
                 try:

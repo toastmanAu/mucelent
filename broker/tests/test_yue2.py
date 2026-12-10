@@ -3,7 +3,10 @@ import json
 import math
 import os
 import struct
+import subprocess
 import sys
+import textwrap
+import threading
 import time
 import wave
 from pathlib import Path
@@ -158,6 +161,36 @@ def test_unload_is_idempotent_and_safe_before_load(backend):
     b.unload()
 
 
+def test_unload_mid_job_does_not_wait_for_the_job(backend, tmp_path):
+    grace = 1.0
+    b = backend("hang", jobs=tmp_path / "jobs.jsonl", grace_s=grace, run_timeout_s=60)
+    b.load()
+    pid = b.pid
+    outcome = {}
+
+    def job():
+        try:
+            outcome["result"] = b.run(PARAMS, tmp_path)
+        except BaseException as exc:  # noqa: BLE001 - recorded for the assertion below
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=job)
+    worker.start()
+    deadline = time.monotonic() + 5
+    while not (tmp_path / "jobs.jsonl").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)  # wait until the job is really in flight (stub logs it on receipt)
+    start = time.monotonic()
+    b.unload()
+    took = time.monotonic() - start
+    # EOF wait + SIGTERM wait are each `grace`; SIGKILL lands at once.
+    assert took < 2 * grace + 1.5, f"unload took {took:.1f}s"
+    assert not alive(pid)
+    assert b.pid is None
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert isinstance(outcome.get("error"), BackendError), outcome
+
+
 def test_runner_death_mid_job_raises_and_next_load_restarts(backend, tmp_path):
     jobs = tmp_path / "jobs.jsonl"
     b = backend("die", jobs=jobs)
@@ -271,6 +304,86 @@ def test_runner_validates_jobs():
     for bad in ({**good, "seconds": 400}, {**good, "out": ""}, {**good, "seed": "1"}, []):
         with pytest.raises(ValueError):
             run.validate_job(bad)
+
+
+# ------------------------------------------------------------------ real run.py, stubbed yue2/torch
+
+YUE2_PY = Path(os.environ.get("MUCELENT_VENV_ROOT", "/data/mucelent/venvs")) / "yue2" / "bin" / "python"
+
+STUB_TORCH = """
+import types
+Tensor = type("Tensor", (), {})  # scipy's array-API probe looks for torch.Tensor
+cuda = types.SimpleNamespace(
+    is_available=lambda: True, get_device_name=lambda i=0: "Stub GPU",
+    reset_peak_memory_stats=lambda: None, max_memory_allocated=lambda: 0)
+backends = types.SimpleNamespace(cudnn=types.SimpleNamespace(enabled=True))
+"""
+
+STUB_YUE2_INIT = """
+import os
+print("yue2 stub: import-time print")              # Python-level stdout
+os.write(1, b"yue2 stub: C-level write at import\\n")  # raw fd 1
+os.write(1, b"partial line without newline ")      # would corrupt the next JSON line
+from .pipeline import YuE2Pipeline
+"""
+
+STUB_YUE2_PIPELINE = """
+import os, sys
+import numpy as np
+
+def model_identity(path, verify=True):
+    return {"files": {}, "config_sha256": "stub"}
+
+class _Song:
+    def __init__(self):
+        t = np.arange(48000) / 48000.0
+        tone = 0.3 * np.sin(2 * np.pi * 440 * t)
+        self.audio = np.stack([tone, tone], axis=1)
+        self.truncated = {"abc": False, "semantic": False}
+        self.timing = {}
+
+class YuE2Pipeline:
+    @classmethod
+    def from_pretrained(cls, model, **kw):
+        print("loading", model)
+        return cls()
+
+    def _load_model(self):
+        os.write(1, b"C-level write during load\\n")
+
+    def __call__(self, **kw):
+        print("generating with", sorted(kw))
+        sys.stdout.write("more junk\\n")
+        os.write(1, b"C-level write during job\\n")
+        return _Song()
+"""
+
+
+@pytest.mark.skipif(not YUE2_PY.exists(), reason="YuE2 venv not built (scripts/setup-yue2.sh)")
+def test_real_runner_keeps_stdout_for_protocol_only(tmp_path):
+    stubs = tmp_path / "stubs"
+    (stubs / "torch").mkdir(parents=True)
+    (stubs / "yue2").mkdir()
+    (stubs / "torch" / "__init__.py").write_text(textwrap.dedent(STUB_TORCH))
+    (stubs / "yue2" / "__init__.py").write_text(textwrap.dedent(STUB_YUE2_INIT))
+    (stubs / "yue2" / "pipeline.py").write_text(textwrap.dedent(STUB_YUE2_PIPELINE))
+    out = tmp_path / "song.wav"
+    job = {"id": "j1", "style": "pop", "lyrics": "[verse]\nla la", "seconds": 10, "seed": 1, "out": str(out)}
+    proc = subprocess.run(
+        [str(YUE2_PY), "-u", str(BROKER / "yue2_runner" / "run.py"), "--model", "stub",
+         "--identity-cache", str(tmp_path / "identity.json")],
+        input=json.dumps(job) + "\n", capture_output=True, text=True, timeout=60,
+        env={**os.environ, "PYTHONPATH": str(stubs), "HIP_VISIBLE_DEVICES": ""})
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.splitlines()
+    msgs = [json.loads(line) for line in lines]  # every stdout line must be protocol JSON
+    assert msgs[0] == {"ready": True}
+    assert len(msgs) == 2 and msgs[1]["id"] == "j1" and msgs[1]["ok"] is True, msgs
+    assert msgs[1]["wav"] == str(out) and wav_info(out)[:2] == (44100, 2)
+    # the junk really ran, and landed on stderr
+    for junk in ("import-time print", "C-level write at import", "partial line without newline",
+                 "C-level write during load", "generating with", "more junk", "C-level write during job"):
+        assert junk in proc.stderr, junk
 
 
 # ------------------------------------------------------------------ live
