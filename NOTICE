@@ -1,0 +1,12 @@
+Mucelent NOTICE
+
+Mucelent's instrumental backend uses Stable Audio 3 Medium (stabilityai/stable-audio-3-medium),
+run unmodified from a local copy of the published weights. The attributions below apply to
+those Stability AI Materials and to the bundled text encoder; Mucelent does not modify,
+fine-tune or redistribute the weights.
+
+This Stability AI Model is licensed under the Stability AI Community License, Copyright © Stability AI Ltd. All Rights Reserved
+
+Powered by Stability AI
+
+Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms

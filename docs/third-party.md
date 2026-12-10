@@ -36,3 +36,64 @@ testnet hackathon demo.
 
 The weights themselves are not in the repository; they stay in `/data/huggingface-cache` and
 `/data/hf-models`.
+
+## Stable Audio 3 instrumental backend (Task 10)
+
+| What | Source | Licence | How Mucelent uses it |
+|---|---|---|---|
+| `stable-audio-3` 0.1.0 (the `stable_audio_3` package: DiT, SAME autoencoder, T5Gemma conditioner, sampler) | https://github.com/Stability-AI/stable-audio-3 at commit `4007b6f2987bcb760626c2b4ae3e3541753984e9`, archive sha256 `db5770798bf673f9421e22df5627b951b9c7cdb15815c38e27b433633b6f5723` (not on PyPI) | MIT (code) | Installed into the SA3 venv by `scripts/setup-sa3.sh` (`--no-deps`) and called as a library from `broker/sa3_runner/run.py` (`load_diffusion_cond` + `StableAudioModel.generate`). Not modified; the runner wraps the loaded model's `pretransform.decode` at run time to keep headroom (see `docs/rocm-notes.md`). |
+| Stable Audio 3 Medium weights (`model.safetensors`, `model_config.json`) | https://huggingface.co/stabilityai/stable-audio-3-medium, local copy at `/data/models/stable-audio-3/medium` | **Stability AI Community License** (`LICENSE.md` in the weights dir, last updated 2024-07-05) | Instrumental model, loaded from the local directory (`MUCELENT_SA3_WEIGHTS` overrides). Nothing is downloaded: the runner points the T5Gemma conditioner at the bundled encoder instead of the config's `repo_id`, and runs with `HF_HUB_OFFLINE=1`. |
+| T5Gemma `t5gemma-b-b-ul2` text encoder (bundled in the weights dir) | https://huggingface.co/google/t5gemma-b-b-ul2, redistributed inside the Stable Audio 3 repo | **Gemma Terms of Use** (`LICENSE_GEMMA.md` in the weights dir) | Encodes the style prompt for conditioning. |
+| `small-sfx` weights | `/data/models/stable-audio-3/small-sfx` | Stability AI Community License | **Not used** (sound-effects model). |
+
+### Obligations
+
+**Stability AI Community License.** Research, non-commercial and commercial use by an entity
+under US $1M annual revenue is free. Clause 4(a), because Mucelent makes a service that uses
+the model available to third parties:
+
+1. provide a copy of the Agreement to those third parties (link the weights' `LICENSE.md`, i.e.
+   https://huggingface.co/stabilityai/stable-audio-3-medium/blob/main/LICENSE.md);
+2. keep a "Notice" text file with the line *"This Stability AI Model is licensed under the
+   Stability AI Community License, Copyright © Stability AI Ltd. All Rights Reserved"*. That is
+   the repository's top-level `NOTICE`;
+3. **prominently display "Powered by Stability AI"** on a related website, UI, blog post, about
+   page or product documentation. Mucelent's site footer must show it (web task).
+
+Clause 4(b): outputs must follow Stability AI's Acceptable Use Policy and must not be used to
+create or improve another foundational generative AI model. Clause 4(c)(i): no trademark
+licence beyond the "Powered by Stability AI" line. Clause 4(c)(iii): as between Mucelent and
+Stability AI, generated outputs belong to the user who generated them, to the extent the law
+allows.
+
+**Gemma Terms of Use** (the bundled T5Gemma encoder). Section 3.2 and the Gemma Prohibited Use
+Policy (https://ai.google.dev/gemma/prohibited_use_policy) apply to its use. Section 3.1 applies
+to distribution, which includes offering its functionality as a hosted service: the site's
+terms of use should carry the 3.2 use restrictions and tell users they apply; any
+distribution other than a hosted service needs the Notice line *"Gemma is provided under and
+subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms"*, which is also in
+`NOTICE`. Mucelent does not modify the encoder.
+
+### Python packages in the SA3 venv (from PyPI / the PyTorch index)
+
+Versions follow upstream's `uv.lock`, except torch and torchaudio (ROCm builds, see
+`docs/rocm-notes.md`).
+
+| Package | Version | Licence |
+|---|---|---|
+| torch (ROCm 7.2 build, https://download.pytorch.org/whl/rocm7.2) | 2.14.1+rocm7.2 | BSD-3-Clause |
+| torchaudio (ROCm 7.2 build, `--no-deps`) | 2.11.0+rocm7.2 | BSD-2-Clause |
+| transformers | 5.8.0 | Apache-2.0 |
+| huggingface-hub | 1.7.1 | Apache-2.0 |
+| tokenizers | 0.22.2 | Apache-2.0 |
+| safetensors | 0.7.0 | Apache-2.0 |
+| einops | 0.8.2 | MIT |
+| einops-exts | 0.0.4 | MIT |
+| numpy | 2.2.6 | BSD-3-Clause |
+| scipy | 1.16.3 | BSD-3-Clause |
+| soundfile | 0.13.1 | BSD-3-Clause (libsndfile: LGPL-2.1) |
+| tqdm | 4.67.3 | MPL-2.0 and MIT |
+| packaging | 26.0 | Apache-2.0 or BSD-2-Clause |
+
+Attribution for generated instrumentals: made with **Stable Audio 3 Medium** by Stability AI.
+Powered by Stability AI.

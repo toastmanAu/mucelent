@@ -71,3 +71,62 @@ it falls back to copying. The setup script exports `UV_LINK_MODE=copy`.
   supported natively by the ROCm 7.2 wheels.
 - BF16 works (`torch.cuda.is_bf16_supported()` passes the pipeline's check).
 - `torch.cuda.set_per_process_memory_fraction` (used by the pipeline) works on HIP.
+
+## Stable Audio 3 (Task 10)
+
+### 1. `stable-audio-3` pins a CUDA torch, and is not on PyPI
+
+Upstream (https://github.com/Stability-AI/stable-audio-3) requires `torch==2.7.1` and
+`torchaudio==2.7.1` from the CUDA 12.6 index, and is only published as a git repository.
+
+**Fix:** `scripts/setup-sa3.sh` installs `torch==2.14.1` from the ROCm 7.2 index (same as the
+YuE2 venv), then upstream's other requirements at the versions in its own `uv.lock`, then the
+package from a commit tarball (`4007b6f2…`, sha256-checked) with `--no-deps`.
+
+### 2. No torchaudio for torch 2.14
+
+torchaudio's last release is 2.11 (the ROCm 7.2 index has only `2.11.0+rocm7.2`, which pins
+`torch==2.11.0`). Upstream imports it at module level but only uses pure-PyTorch transforms
+(`Resample`) on the inference path.
+
+**Fix:** `torchaudio==2.11.0+rocm7.2` is installed with `--no-deps` next to torch 2.14.1. It
+imports, and every render in this task went through it. A future upstream change that calls
+torchaudio's compiled ops (I/O, `torchaudio.functional` kernels) would need re-checking.
+
+### 3. No flash-attn on ROCm (accepted)
+
+Upstream's README says Medium "requires" Flash Attention 2, but its attention code falls back
+when `flash_attn` is missing: full attention goes to `F.scaled_dot_product_attention`, and the
+autoencoder's sliding-window attention goes to `flex_attention` (compiled by Triton). The
+library prints `flash_attn not installed` to stdout at import, which the runner's stdout
+reservation sends to stderr. No ROCm flash-attn build was tried.
+
+Cost: the first render in a fresh Inductor cache spends ~8–10 s autotuning `flex_attention`
+(24 Triton choices). The broker sets `TORCHINDUCTOR_CACHE_DIR=/data/mucelent/cache/sa3-inductor`
+so the tuned kernels survive reboots; with a warm cache, the first render in a new process
+costs no more than later ones.
+
+| 60 s instrumental, fresh runner | |
+|---|---:|
+| load (weights + T5Gemma to GPU, broker view) | 12.3 s |
+| render (8 steps + decode + WAV) | 2.3 s |
+| peak VRAM allocated | 5.10 GiB |
+
+Other lengths in one process: 37 s → 2.1 s, 113 s → 1.6 s, 300 s → 4.1 s, 374 s (the
+maximum) → 5.2 s, peak 5.26 GiB.
+
+### 4. MIOpen is not a problem here
+
+Unlike YuE2's VAE, the SAME autoencoder decode is not slowed by MIOpen. A 60 s render took
+2.2 s with `torch.backends.cudnn.enabled` on and 2.1 s with it off (warm: 0.93 s both), so the
+runner leaves cuDNN/MIOpen at its default. The two outputs differ by at most 4.9e-4
+(fp16 rounding), so the cudnn-off fix is not applied.
+
+### 5. Decoded audio can exceed full scale (fixed in the runner)
+
+Upstream's `generate()` clamps the decoded audio to [-1, 1] before returning it, so loud
+renders are hard-clipped. Measured decoder peaks: 0.985 (the 60 s sample), 1.017, 1.071 and
+1.521 (a 374 s render). **Fix:** the runner wraps the pretransform's `decode` to scale its
+output down by 8 (a power of two, exact in fp16) before upstream's clamp and back up after,
+then scales the whole render under 0.98 if it peaks above that. It logs if a peak ever reached
+8x full scale.
