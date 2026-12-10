@@ -1,3 +1,4 @@
+import { DEFAULT_FUNDING_SHANNONS } from "../fiber/ListenerNode";
 import { describe, expect, it } from "vitest";
 import {
   ChannelClosedError,
@@ -32,17 +33,24 @@ const run = (events: WalletEvent[], from: WalletState = initialWalletState): Wal
   events.reduce(walletReducer, from);
 
 describe("walletReducer", () => {
-  it("starts in starting and needs 600 CKB (500 funding + 100)", () => {
+  it("starts in starting and needs 270 CKB (200 funding + 70)", () => {
     expect(initialWalletState).toEqual({ kind: "starting" });
-    expect(NEED_SHANNONS).toBe(600n * CKB);
+    expect(NEED_SHANNONS).toBe(270n * CKB);
+  });
+
+  it("one 1,000 CKB top-up funds channels to two providers, with room for a third", () => {
+    // An open spends the funding plus a fee of a few thousand shannons (measured live).
+    const open = DEFAULT_FUNDING_SHANNONS + 10_000n;
+    expect(run([started(1000n * CKB - open, null)])).toMatchObject({ kind: "ready_to_open" });
+    expect(run([started(1000n * CKB - 2n * open, null)])).toMatchObject({ kind: "ready_to_open" });
   });
 
   it("an empty node with no channel needs funds", () => {
-    expect(run([started(599n * CKB, null)])).toEqual({ kind: "needs_funds", address: ADDR, balance: 599n * CKB, problem: null });
+    expect(run([started(269n * CKB, null)])).toEqual({ kind: "needs_funds", address: ADDR, balance: 269n * CKB, problem: null });
   });
 
   it("a funded node with no channel offers to open one", () => {
-    expect(run([started(600n * CKB, null)])).toMatchObject({ kind: "ready_to_open", balance: 600n * CKB });
+    expect(run([started(270n * CKB, null)])).toMatchObject({ kind: "ready_to_open", balance: 270n * CKB });
   });
 
   it("a ready channel at or above the price is ready", () => {

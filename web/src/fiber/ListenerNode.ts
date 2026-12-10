@@ -9,10 +9,20 @@ import { lockToAddress, type Script } from "./ckb";
 // ---- constants -------------------------------------------------------------------------
 
 export const SHANNONS_PER_CKB = 100_000_000n;
-/** Default channel funding: 500 CKB. */
-export const DEFAULT_FUNDING_SHANNONS = 500n * SHANNONS_PER_CKB;
-/** On-chain headroom above the funding for fees and the cell reserve. */
-export const OPEN_HEADROOM_SHANNONS = 100n * SHANNONS_PER_CKB;
+/**
+ * Default channel funding: 200 CKB. fnn requires funding >= its reserve (the commitment cell's
+ * occupied capacity + 1 CKB shutdown fee, ~100 CKB; fiber-lib get_funding_and_reserved_amount)
+ * and our providers auto-accept from 100 CKB (open_channel_auto_accept_min_ckb_funding_amount).
+ * About 100 CKB of it is spendable: 5+ songs. One 1,000 CKB top-up then opens channels to two or
+ * more providers.
+ */
+export const DEFAULT_FUNDING_SHANNONS = 200n * SHANNONS_PER_CKB;
+/**
+ * On-chain headroom above the funding. An open costs the funding plus a fee of a few thousand
+ * shannons (measured live), but what is left must be a valid change cell (61 CKB for a secp256k1
+ * lock) or nothing: 70 CKB keeps it valid with margin.
+ */
+export const OPEN_HEADROOM_SHANNONS = 70n * SHANNONS_PER_CKB;
 export const POLL_MS = 2_000;
 export const MAX_BACKOFF_MS = 10_000;
 export const CHANNEL_READY_TIMEOUT_MS = 5 * 60_000;

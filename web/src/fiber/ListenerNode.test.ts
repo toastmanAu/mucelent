@@ -439,24 +439,26 @@ describe("openChannel paths", () => {
     expect((await node.channelTo(PROVIDER_A))?.state).toBe("ChannelReady");
   });
 
-  it("connects over ws and opens with 500 CKB by default, then waits for ChannelReady", async () => {
-    expect(DEFAULT_FUNDING_SHANNONS).toBe(500n * CKB);
-    const store = storeWith({ balanceShannons: 600n * CKB });
+  it("connects over ws and opens with 200 CKB by default, then waits for ChannelReady", async () => {
+    // fnn needs funding >= its reserve (~100 CKB: commitment cell + 1 CKB shutdown fee) and the
+    // providers auto-accept from 100 CKB; 200 leaves ~100 CKB spendable (5+ songs).
+    expect(DEFAULT_FUNDING_SHANNONS).toBe(200n * CKB);
+    const store = storeWith({ balanceShannons: 270n * CKB });
     const node = new FakeNode(store, FAST);
     await node.openChannel("0x" + PROVIDER_A.toUpperCase().replace(/^0/, "0"), WS_A);
     const connect = store.calls.find((c) => c.method === "connect_peer");
     expect(connect?.params).toEqual({ address: WS_A });
     const open = store.calls.find((c) => c.method === "open_channel");
-    expect(open?.params).toEqual({ pubkey: PROVIDER_A, funding_amount: "0xba43b7400", public: false });
+    expect(open?.params).toEqual({ pubkey: PROVIDER_A, funding_amount: "0x4a817c800", public: false });
     expect((await node.channelTo(PROVIDER_A))?.state).toBe("ChannelReady");
   });
 
-  it("refuses to open when the balance is below funding + 100 CKB", async () => {
-    const store = storeWith({ balanceShannons: 599n * CKB });
+  it("refuses to open when the balance is below funding + 70 CKB (the change must be a valid cell)", async () => {
+    const store = storeWith({ balanceShannons: 269n * CKB });
     const node = new FakeNode(store, FAST);
     const err = await node.openChannel(PROVIDER_A, WS_A).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(InsufficientFundsError);
-    expect(err).toMatchObject({ have: 599n * CKB, need: 600n * CKB });
+    expect(err).toMatchObject({ have: 269n * CKB, need: 270n * CKB });
     expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(0);
   });
 
@@ -754,7 +756,7 @@ describe("openChannel with a minimum local balance", () => {
     await node.openChannel(PROVIDER_A, WS_A, DEFAULT_FUNDING_SHANNONS, undefined, 20n * CKB);
     expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(1);
     expect(store.channels.map((c) => c.state)).toEqual(["ChannelReady", "ChannelReady"]);
-    expect(await node.channelTo(PROVIDER_A)).toEqual({ state: "ChannelReady", localBalance: 500n * CKB });
+    expect(await node.channelTo(PROVIDER_A)).toEqual({ state: "ChannelReady", localBalance: DEFAULT_FUNDING_SHANNONS });
   });
 
   it("reuses a ready channel that already covers the minimum", async () => {

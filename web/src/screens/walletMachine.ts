@@ -21,7 +21,7 @@ import {
 } from "../fiber/ListenerNode";
 import { FAUCET_URL } from "../api/topup";
 
-/** On-chain CKB needed to open a channel: 500 CKB funding + 100 CKB headroom. */
+/** On-chain CKB needed to open a channel: 200 CKB funding + 70 CKB headroom. */
 export const NEED_SHANNONS = DEFAULT_FUNDING_SHANNONS + OPEN_HEADROOM_SHANNONS;
 export const FUNDS_POLL_MS = 5_000;
 export const FUNDS_WAIT_MS = 5 * 60_000;
@@ -75,7 +75,7 @@ function afterStart(e: Extract<WalletEvent, { type: "started" }>): WalletState {
   const ready = channels.filter((c) => c.state === "ChannelReady");
   if (ready.some((c) => c.localBalance >= e.priceShannons)) return { kind: "ready" };
   // A pending channel beats a too-small ready one: it is probably the "Add funds" channel from
-  // before a reload, and its 500 CKB are already locked, so asking for funds again would waste
+  // before a reload, and its funding is already locked, so asking for funds again would waste
   // the one rate-limited top-up.
   if (channels.some((c) => PENDING.has(c.state))) return { kind: "opening_channel", address, balance, since: e.now };
   if (ready.length > 0) {

@@ -301,7 +301,7 @@ function StateView({ state, provider, price, now, onEvent, onTopUp }: StateViewP
         <>
           <Title>Add test CKB to your wallet</Title>
           <p className="body">
-            A channel with {name} locks 500 CKB, plus about 100 CKB for fees. You have {formatCkb(state.balance)} on-chain.
+            A channel with {name} locks 200 CKB, and about 70 CKB must stay on-chain beside it. You have {formatCkb(state.balance)} on-chain.
           </p>
           {p?.kind === "limit" && <p className="body warn">This wallet or network has already had its free top-up. Use the faucet instead, then check again.</p>}
           {p?.kind === "unavailable" && <p className="body warn">The top-up service isn't available right now. You can use the faucet instead.</p>}
@@ -339,7 +339,7 @@ function StateView({ state, provider, price, now, onEvent, onTopUp }: StateViewP
       return (
         <>
           <Title>{`Open a channel with ${name}`}</Title>
-          <p className="body">This locks 500 CKB in a payment channel so you can pay per song. You have {formatCkb(state.balance)} on-chain.</p>
+          <p className="body">This locks 200 CKB in a payment channel so you can pay per song. You have {formatCkb(state.balance)} on-chain.</p>
           {primary("Open channel", () => onEvent({ type: "open", now: Date.now() }))}
         </>
       );
@@ -348,7 +348,7 @@ function StateView({ state, provider, price, now, onEvent, onTopUp }: StateViewP
         <>
           <Title>Your channel is running low</Title>
           <p className="body">
-            Your channel with {name} has {formatCkb(state.channelBalance)}; a song costs {formatCkb(price)}. Adding funds opens a new 500 CKB channel.
+            Your channel with {name} has {formatCkb(state.channelBalance)}; a song costs {formatCkb(price)}. Adding funds opens a new 200 CKB channel.
           </p>
           {primary("Add funds to channel", () => onEvent({ type: "open", now: Date.now() }))}
         </>
