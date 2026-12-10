@@ -8,7 +8,8 @@ import { RequestsDb } from "../state/requests";
 import { JobScreen } from "./Job";
 import { JobGate } from "./JobGate";
 import { Draft } from "./Draft";
-import { Idea } from "./Idea";
+import { Idea, draftErrorMessage } from "./Idea";
+import { DraftFailedError, DraftTimeoutError, ProviderHttpError } from "../api/provider";
 import { Pay } from "./Pay";
 
 const FAST: Partial<NodeTiming> = { pollMs: 2, maxBackoffMs: 10, channelReadyTimeoutMs: 2_000, peerConnectTimeoutMs: 500 };
@@ -190,5 +191,59 @@ describe("draft limit", () => {
     expect((screen.getByRole("button", { name: "Write the draft" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/limited to 3 per session/)).toBeTruthy();
     expect(screen.queryByText(/No provider is online/)).toBeNull();
+  });
+});
+
+describe("drafts after unmount", () => {
+  // Drafts can take up to ~110 s now: a late answer must not land on a screen the listener left.
+  function lateDraft() {
+    const answer = deferred<Response>();
+    // Ignores the abort signal on purpose: only the screen's own guard can stop the update.
+    vi.stubGlobal("fetch", vi.fn(() => answer.promise));
+    return answer;
+  }
+
+  it("Idea: unmounting mid-draft, then the answer arriving, calls nothing", async () => {
+    const answer = lateDraft();
+    const onDrafted = vi.fn();
+    const onLimit = vi.fn();
+    const { unmount } = render(<Idea idea="rain" kind="song" directory={{ status: "ok", entries: [entry] }} drafter={entry}
+      allLimited={false} onIdea={() => {}} onKind={() => {}} onDrafted={onDrafted} onLimit={onLimit} />);
+    fireEvent.click(screen.getByRole("button", { name: "Write the draft" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    unmount();
+    answer.resolve(json({ lyrics: "[verse]\nlate", style: "late" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onDrafted).not.toHaveBeenCalled();
+    expect(onLimit).not.toHaveBeenCalled();
+  });
+
+  it("Draft: unmounting mid-redraft, then the answer arriving, does not overwrite the lyrics", async () => {
+    const answer = lateDraft();
+    const onChange = vi.fn();
+    const onLimit = vi.fn();
+    const { unmount } = render(<Draft idea="x" kind="song" draft={{ lyrics: "edited", style: "s" }} draftBy={entry}
+      drafter={entry} onChange={onChange} onLimit={onLimit} onBack={() => {}} onNext={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Redraft" }));
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    unmount();
+    answer.resolve(json({ lyrics: "[verse]\nlate", style: "late" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onLimit).not.toHaveBeenCalled();
+  });
+});
+
+describe("draft timeout copy", () => {
+  const TIMED_OUT = "Night Owl Studio took too long to write the draft. This draft wasn't counted — try again.";
+  it("the provider's 504, an edge 524/502/504 and our own timeout all say the draft wasn't counted", () => {
+    const own = Object.assign(new Error("provider request timed out after 110000 ms"), { name: "TimeoutError" });
+    for (const e of [new DraftTimeoutError(), new ProviderHttpError(524), new ProviderHttpError(502),
+      new ProviderHttpError(504), own]) {
+      expect(draftErrorMessage(e, "Night Owl Studio")).toBe(TIMED_OUT);
+    }
+  });
+  it("a provider-reported failure is not called uncounted", () => {
+    expect(draftErrorMessage(new DraftFailedError(), "Night Owl Studio")).not.toMatch(/counted/);
   });
 });

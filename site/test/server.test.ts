@@ -182,6 +182,23 @@ describe("POST /api/topup", () => {
     expect((await topup({ address, nodePubkey: pub(1) })).status).toBe(429);
   });
 
+  it("a send that throws after signing returns 502 with the signed hash end to end; reservation kept", async () => {
+    // The real faucet over the in-memory chain, with the node's send failing (timeout/hang-up).
+    const { createFaucet } = await import("../src/topup.js");
+    const signer = new ccc.SignerCkbPrivateKey(client, DUMMY_KEY);
+    client.fund((await signer.getRecommendedAddressObj()).script, [5000n * 100_000_000n]);
+    client.sendError = new Error("timeout after 30s");
+    app = createApp({ ...deps, faucet: createFaucet(signer) });
+    const res = await topup({ address, nodePubkey: pub(1) });
+    expect(res.status).toBe(502);
+    const body = await res.json();
+    expect(body.reason).toBe("topup_uncertain");
+    expect(body.txHash).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(logs.join("\n")).toContain(body.txHash);
+    client.sendError = undefined;
+    expect((await topup({ address, nodePubkey: pub(1) })).status).toBe(429);
+  });
+
   it("two concurrent requests for one node pay once", async () => {
     faucet.delayMs = 20;
     const [a, b] = await Promise.all([

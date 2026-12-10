@@ -122,7 +122,14 @@ export function createFaucet(signer: ccc.SignerCkbPrivateKey): Faucet {
       }
       // Anything thrown from here on is ambiguous: the node may have accepted the tx.
       const signedHash = signed.hash();
-      const answered = await signer.client.sendTransaction(signed);
+      let answered: ccc.Hex;
+      try {
+        answered = await signer.client.sendTransaction(signed);
+      } catch (e) {
+        // Timeout, hang-up, or a rejection we cannot tell apart from one: keep the hash.
+        const msg = e instanceof Error ? e.message : String(e);
+        throw new UncertainBroadcastError(`send failed after signing: ${msg}`, signedHash);
+      }
       if (answered !== signedHash) {
         throw new UncertainBroadcastError(`node answered tx hash ${answered}, signed ${signedHash}`, signedHash);
       }

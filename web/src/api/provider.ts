@@ -6,9 +6,10 @@ export type Kind = "song" | "instrumental";
 export type Action = "song" | "instrumental" | "lyrics";
 
 const REQUEST_TIMEOUT_MS = 15_000;
-// A draft is a real LLM call: the provider itself waits up to 120 s for the broker, and a cold
-// model measured 17-42 s live. Outlast the provider so its own 504 draft_timeout reaches us.
-const DRAFT_TIMEOUT_MS = 150_000;
+// A draft is a real LLM call (17-42 s measured live). The provider gives up after 90 s, answers
+// 504 draft_timeout and does not count that draft; Cloudflare's edge would answer 524 at ~100 s.
+// Wait past the provider's deadline so its own answer reaches us.
+const DRAFT_TIMEOUT_MS = 110_000;
 const BYTES_TIMEOUT_MS = 120_000;
 const SESSION_KEY = "mucelent.session";
 

@@ -110,13 +110,21 @@ describe("createFaucet (CCC build against an in-memory chain)", () => {
     expect(client.sent).toHaveLength(0);
   });
 
-  it("a sendTransaction failure is NOT reported as pre-broadcast", async () => {
+  it("a sendTransaction failure is NOT pre-broadcast: uncertain, carrying the signed hash", async () => {
     const { client, signer, faucetLock, recipient } = await setup();
     client.fund(faucetLock, [5000n * CKB]);
-    client.sendError = new Error("socket hang up");
+    let signedHash: ccc.Hex | undefined;
+    const realSend = client.sendTransactionNoCache;
+    client.sendTransactionNoCache = async (tx) => {
+      signedHash = ccc.Transaction.from(tx).hash();
+      throw new Error("socket hang up");
+    };
     const err = await createFaucet(signer).send(recipient).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(Error);
+    client.sendTransactionNoCache = realSend;
     expect(err).not.toBeInstanceOf(PreBroadcastError);
+    expect(err).toBeInstanceOf(UncertainBroadcastError);
+    expect((err as UncertainBroadcastError).signedHash).toBe(signedHash);
+    expect((err as UncertainBroadcastError).message).toContain("socket hang up");
   });
 });
 

@@ -1,7 +1,7 @@
 // Step 1: the listener types an idea and picks song or instrumental. One action: write the draft.
 
-import { useRef, useState, type FormEvent } from "react";
-import { DraftLimitError, getSessionId, ProviderClient, ProviderError, type Kind } from "../api/provider";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { DraftLimitError, getSessionId, ProviderClient, ProviderError, ProviderHttpError, type Kind } from "../api/provider";
 import type { Directory } from "../App";
 import type { ProviderEntry } from "../state/flow";
 import type { DraftText } from "./Draft";
@@ -25,10 +25,21 @@ export const MAX_IDEA = 2000;
 export const DRAFT_LIMIT_MESSAGE =
   "Free drafts are limited to 3 per session with each provider — choose another provider or continue with these lyrics.";
 
+/**
+ * The draft ran out of time: the provider's own 504 (it then hands the draft back), an edge
+ * 524/502/504 with no provider reason (Cloudflare gave up on the origin), or our own timeout,
+ * which only fires after the provider's 90 s deadline has already handed the draft back.
+ */
+function isDraftTimeout(e: unknown): boolean {
+  if (e instanceof ProviderError && e.reason === "draft_timeout") return true;
+  if (e instanceof ProviderHttpError && e.reason === null && [502, 504, 524].includes(e.status)) return true;
+  return e instanceof Error && e.name === "TimeoutError";
+}
+
 /** One sentence for a failed draft. Never echoes provider text. */
 export function draftErrorMessage(e: unknown, name: string): string {
   if (e instanceof DraftLimitError) return DRAFT_LIMIT_MESSAGE;
-  if (e instanceof ProviderError && e.reason === "draft_timeout") return `${name} took too long to write the draft. Try again.`;
+  if (isDraftTimeout(e)) return `${name} took too long to write the draft. This draft wasn't counted — try again.`;
   if (e instanceof ProviderError && e.reason === "unsupported_kind") return `${name} doesn't make that kind of track.`;
   return `${name} couldn't write a draft right now. Try again in a moment.`;
 }
@@ -37,6 +48,8 @@ export function Idea({ idea, kind, directory, drafter, allLimited, onIdea, onKin
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inflight = useRef<AbortController | null>(null);
+  // A draft can take ~2 minutes: one that lands after the listener left must change nothing.
+  useEffect(() => () => inflight.current?.abort(), []);
 
   const submit = async (ev: FormEvent) => {
     ev.preventDefault();
@@ -47,6 +60,7 @@ export function Idea({ idea, kind, directory, drafter, allLimited, onIdea, onKin
     inflight.current = ac;
     try {
       const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId(), ac.signal);
+      if (ac.signal.aborted) return;
       onDrafted({ lyrics: d.lyrics, style: d.style }, drafter);
     } catch (e) {
       if (ac.signal.aborted) return;

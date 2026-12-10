@@ -173,6 +173,23 @@ async def test_draft_times_out_with_504(env, monkeypatch):
     assert r.status_code == 504
 
 
+def test_draft_deadline_is_inside_cloudflares_100_s_edge_timeout():
+    # Through the tunnel the edge answers 524 after ~100 s; our 504 must come first.
+    assert service.DRAFT_TIMEOUT_S <= 90
+
+
+async def test_timed_out_draft_is_not_counted(env, monkeypatch):
+    monkeypatch.setattr(service, "DRAFT_TIMEOUT_S", 0.05)
+    env.broker.hold = True
+    body = {"idea": "x", "kind": "song", "session": "s"}
+    assert (await env.client.post("/drafts", json=body)).status_code == 504
+    env.broker.hold = False
+    for _ in range(service.DRAFTS_PER_SESSION):
+        r = await env.client.post("/drafts", json=body)
+        assert r.status_code == 200, r.text
+    assert (await env.client.post("/drafts", json=body)).status_code == 429
+
+
 async def test_create_request_issues_hold_invoice_with_sha256_of_stored_key(env):
     req = await env.create()
     k = env.store.key(req["id"])
@@ -665,3 +682,54 @@ async def test_broker_outage_logs_one_line_not_a_traceback(env, monkeypatch, cap
     await env.svc.tick()
     assert not any(r.exc_info for r in caplog.records)
     assert any("broker unreachable" in r.getMessage() for r in caplog.records)
+
+
+async def test_outage_clock_resets_after_recovery(env, monkeypatch):
+    # Outage, recovery, then a second outage just under the grace: the first outage's time
+    # must not be added to the second.
+    clock = _Clock()
+    monkeypatch.setattr(service.time, "monotonic", clock)
+    env.broker.hold = True
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    await env.svc.tick()
+    real_status, real_submit = env.broker.status, env.broker.submit
+    _broker_down(env)
+    await env.svc.tick()
+    clock.t += service.BROKER_LOSS_S - 1
+    await env.svc.tick()
+    env.broker.status, env.broker.submit = real_status, real_submit
+    await env.svc.tick()  # recovered: still rendering (hold)
+    assert env.store.get(req["id"]).state == "rendering"
+    _broker_down(env)
+    await env.svc.tick()
+    clock.t += service.BROKER_LOSS_S - 1
+    await env.svc.tick()
+    assert env.rpc.cancelled == []
+    assert env.store.get(req["id"]).state == "rendering"
+
+
+async def test_lost_job_clears_the_outage_clock(env, monkeypatch):
+    # Outage, then the broker comes back without the job (JobNotFound -> resubmit), then a
+    # short outage on the resubmit: the first outage must not count towards it.
+    clock = _Clock()
+    monkeypatch.setattr(service.time, "monotonic", clock)
+    env.broker.hold = True
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    await env.svc.tick()
+    real_status, real_submit = env.broker.status, env.broker.submit
+    _broker_down(env)
+    await env.svc.tick()
+    clock.t += service.BROKER_LOSS_S - 1
+    await env.svc.tick()
+    env.broker.status = real_status
+    env.broker.forget = True
+    await env.svc.tick()  # JobNotFound -> paid_held
+    assert env.store.get(req["id"]).state == "paid_held"
+    assert req["id"] not in env.svc._broker_down_since
+    clock.t += 2
+    await env.svc.tick()  # submit still down (env.broker.submit is the failing one)
+    assert env.rpc.cancelled == []
+    assert env.store.get(req["id"]).state == "paid_held"
+    env.broker.submit, env.broker.forget = real_submit, False

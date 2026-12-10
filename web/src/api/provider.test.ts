@@ -168,15 +168,15 @@ describe("ProviderClient", () => {
 
 describe("draft timeout", () => {
   afterEach(() => vi.useRealTimers());
-  it("waits longer than the provider's own 120 s draft deadline (live: a cold draft takes ~17-42 s)", async () => {
+  it("outlasts the provider's 90 s draft deadline but gives up before Cloudflare's ~100 s 524 would matter", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("fetch", (_u: unknown, init: RequestInit) =>
       new Promise((_r, rej) => init.signal?.addEventListener("abort", () => rej(init.signal?.reason))));
     let settled = false;
     const p = new ProviderClient(BASE).draft("rain", "song", "s1").catch((e) => e).then((e) => { settled = true; return e; });
-    await vi.advanceTimersByTimeAsync(125_000);
+    await vi.advanceTimersByTimeAsync(95_000);
     expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(16_000); // 111 s
     expect(await p).toBeInstanceOf(Error);
   });
 });

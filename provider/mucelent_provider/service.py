@@ -49,7 +49,9 @@ MAX_FINALIZE_ATTEMPTS = 3
 BROKER_LOSS_S = 60.0
 DRAFTS_PER_SESSION = 3
 DRAFT_POLL_S = 0.5
-DRAFT_TIMEOUT_S = 120.0
+# Under Cloudflare's ~100 s origin timeout (HTTP 524), so the listener gets our 504 and the
+# draft is handed back (not counted) instead of an edge error.
+DRAFT_TIMEOUT_S = 90.0
 MAX_DRAFT_SESSIONS = 10_000
 
 _FILE_NAME = re.compile(r"^[0-9a-f]{32}-\d{1,4}(-preview)?\.(ogg|muc)$")
@@ -197,6 +199,7 @@ class ProviderService:
             st = await self.broker.status(job)
         except JobNotFound:
             log.warning("broker lost job for %s; resubmitting", r.id)
+            self._broker_down_since.pop(r.id, None)  # it answered: the outage is over
             self._render_jobs.pop(r.id, None)
             self.store.transition(r.id, "paid_held")
             return
@@ -415,6 +418,12 @@ class ProviderService:
         self._drafts[key] = used + 1
         return True
 
+    def give_back_draft(self, session: str) -> None:
+        """A draft that produced nothing (timed out) does not count against the session."""
+        key = (session, self.cfg.id)
+        if self._drafts.get(key, 0) > 0:
+            self._drafts[key] -= 1
+
 
 # ---- HTTP ----------------------------------------------------------------------
 
@@ -494,6 +503,7 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
                 if st.state == "failed":
                     return _reason(502, "draft_failed")
                 if time.monotonic() >= deadline:
+                    svc.give_back_draft(body.session)
                     return _reason(504, "draft_timeout")
                 await asyncio.sleep(svc.draft_poll_s)
         except (BrokerError, OSError, ValueError) as e:

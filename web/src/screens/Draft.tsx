@@ -2,7 +2,7 @@
 // (service.py DRAFTS_PER_SESSION); the provider does not say how many are left, so no count is
 // shown. One primary action: choose who renders it.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DraftLimitError, getSessionId, ProviderClient, type Kind } from "../api/provider";
 import type { ProviderEntry } from "../state/flow";
 import { DRAFT_LIMIT_MESSAGE, draftErrorMessage } from "./Idea";
@@ -29,15 +29,23 @@ export interface DraftProps {
 export function Draft({ idea, kind, draft, draftBy, drafter, onChange, onLimit, onBack, onNext }: DraftProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inflight = useRef<AbortController | null>(null);
+  // A redraft can take ~2 minutes: one that lands after the listener left must not overwrite
+  // anything (the lyrics may have been edited meanwhile on a later visit).
+  useEffect(() => () => inflight.current?.abort(), []);
 
   const redraft = async () => {
     if (busy || !drafter) return;
     setBusy(true);
     setError(null);
+    const ac = new AbortController();
+    inflight.current = ac;
     try {
-      const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId());
+      const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId(), ac.signal);
+      if (ac.signal.aborted) return;
       onChange({ lyrics: d.lyrics, style: d.style }, drafter);
     } catch (e) {
+      if (ac.signal.aborted) return;
       if (e instanceof DraftLimitError) {
         onLimit(drafter.url);
         setError(DRAFT_LIMIT_MESSAGE);
@@ -45,7 +53,7 @@ export function Draft({ idea, kind, draft, draftBy, drafter, onChange, onLimit, 
         setError(draftErrorMessage(e, drafter.info.name));
       }
     } finally {
-      setBusy(false);
+      if (!ac.signal.aborted) setBusy(false);
     }
   };
 
