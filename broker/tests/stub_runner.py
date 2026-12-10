@@ -1,4 +1,4 @@
-"""Stand-in for yue2_runner/run.py: same stdin/stdout protocol, no GPU.
+"""Stand-in for a GPU runner (yue2_runner/run.py, sa3_runner/run.py): same stdin/stdout protocol, no GPU.
 
 STUB_MODE selects the behaviour:
   ok           ready, then a 1 s 44.1 kHz stereo sine WAV per job

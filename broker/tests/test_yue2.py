@@ -17,7 +17,7 @@ from mucelent_broker.backends import BackendError
 from mucelent_broker.backends.yue2 import Yue2Backend
 
 BROKER = Path(__file__).resolve().parents[1]
-STUB = Path(__file__).with_name("stub_yue2_runner.py")
+STUB = Path(__file__).with_name("stub_runner.py")
 PARAMS = {"style": "indie folk, warm", "lyrics": "[verse]\nhello\n\n[chorus]\nsing", "seconds": 30, "seed": 7}
 
 

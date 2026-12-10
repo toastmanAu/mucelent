@@ -21,6 +21,10 @@ import random
 import re
 import sys
 import time
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[1]))  # broker/, for runner_common
+import runner_common  # noqa: E402 - standard library only
 
 OUT_RATE = 44_100
 MODEL_RATE = 48_000          # YuE2-Vae output rate
@@ -87,8 +91,7 @@ def validate_job(job: object) -> dict:
 
 # ---------------------------------------------------------------- GPU side (YuE2 venv only)
 
-def _log(msg: str) -> None:
-    print(f"[yue2-runner] {msg}", file=sys.stderr, flush=True)
+_log = runner_common.make_log("yue2-runner")
 
 
 def _to_output(audio, truncated: bool):
@@ -136,8 +139,6 @@ def _cache_identity_checks(cache_file: str) -> None:
     The first load of each weight file still runs upstream's full integrity check; the result
     is reused only while the file's size and mtime are unchanged.
     """
-    from pathlib import Path
-
     import yue2.pipeline as pipeline
 
     original = pipeline.model_identity
@@ -175,13 +176,7 @@ def main() -> None:
                    default=os.environ.get("MUCELENT_YUE2_IDENTITY_CACHE", "/data/mucelent/cache/yue2-identity.json"))
     args = p.parse_args()
 
-    proto = os.fdopen(os.dup(1), "w", buffering=1)
-    os.dup2(2, 1)                              # stray prints from libraries land on stderr
-    sys.stdout = sys.stderr
-
-    def reply(obj: dict) -> None:
-        proto.write(json.dumps(obj) + "\n")
-        proto.flush()
+    reply = runner_common.reserve_stdout()      # stray prints from libraries land on stderr
 
     import torch
     from yue2 import YuE2Pipeline
@@ -201,19 +196,7 @@ def main() -> None:
     _log(f"loaded {args.model} on {torch.cuda.get_device_name(0)} in {time.perf_counter() - start:.1f}s")
     reply({"ready": True})
 
-    for line in sys.stdin:
-        if not line.strip():
-            continue
-        job_id = None
-        try:
-            job = json.loads(line)
-            job_id = job.get("id") if isinstance(job, dict) else None
-            result = _render(pipe, validate_job(job))
-        except Exception as exc:  # one bad job must not take the runner down
-            _log(f"job {job_id} failed: {exc!r}")
-            result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:500]}
-        reply({"id": job_id, **result})
-    _log("stdin closed, exiting")
+    runner_common.serve(reply, lambda job: _render(pipe, validate_job(job)), _log)
 
 
 if __name__ == "__main__":
