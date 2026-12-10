@@ -14,6 +14,23 @@ import {
 
 export const MAX_BODY_BYTES = 2048;
 
+/**
+ * Content-Security-Policy for a page that runs a wallet. fiber-js is wasm in workers, hence
+ * 'wasm-unsafe-eval' and blob: workers. connect-src allows any https/wss (providers, Fiber
+ * peers, CKB RPC) and loopback http (a bring-your-own node's RPC, local providers).
+ */
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "worker-src 'self' blob:",
+  "connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:*",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
+
 export interface AppDeps {
   faucet: Faucet;
   limits: LimitStore;
@@ -57,6 +74,7 @@ export function createApp(deps: AppDeps): Hono {
     c.res.headers.set("Cross-Origin-Opener-Policy", "same-origin");
     c.res.headers.set("Cross-Origin-Embedder-Policy", "require-corp");
     c.res.headers.set("X-Content-Type-Options", "nosniff");
+    c.res.headers.set("Content-Security-Policy", CONTENT_SECURITY_POLICY);
   });
 
   app.onError((err, c) => {

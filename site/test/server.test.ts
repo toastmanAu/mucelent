@@ -316,6 +316,25 @@ describe("static web app and headers", () => {
     expect((await withDist.request("/../package.json")).status).toBe(404);
   });
 
+  it("sends a strict Content-Security-Policy on the app and the API", async () => {
+    const dist = mkdtempSync(join(tmpdir(), "mucelent-dist-"));
+    writeFileSync(join(dist, "index.html"), "<!doctype html><p>hi</p>");
+    const withDist = createApp({ ...deps, webDist: dist });
+    for (const res of [await withDist.request("/"), await withDist.request("/api/providers"), await withDist.request("/nope")]) {
+      const csp = res.headers.get("content-security-policy") ?? "";
+      const d = Object.fromEntries(csp.split(";").map((x) => x.trim()).filter(Boolean)
+        .map((x) => { const [k, ...v] = x.split(/\s+/); return [k, v.join(" ")]; }));
+      expect(d["default-src"]).toBe("'self'");
+      expect(d["script-src"]).toBe("'self' 'wasm-unsafe-eval'");
+      expect(d["object-src"]).toBe("'none'");
+      expect(d["base-uri"]).toBe("'none'");
+      expect(d["frame-ancestors"]).toBe("'none'");
+      expect(d["connect-src"]).toContain("'self'");
+      expect(d["connect-src"]).toContain("http://127.0.0.1:*"); // a bring-your-own node's RPC
+      expect(csp).not.toMatch(/'unsafe-eval'|script-src[^;]*'unsafe-inline'/);
+    }
+  });
+
   it("puts COOP/COEP on API and error responses too", async () => {
     isolated(await app.request("/api/providers"));
     isolated(await topup({ address: "bad", nodePubkey: pub(1) }));
