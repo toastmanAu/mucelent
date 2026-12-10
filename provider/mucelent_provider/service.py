@@ -115,10 +115,19 @@ class ProviderService:
     # ---- payment loop -------------------------------------------------------
 
     def requeue_on_startup(self) -> None:
-        """A render in flight when the process died is lost: render it again."""
+        """A render in flight when the process died is lost: render it again.
+
+        A later version in flight is lost too (its broker job lived only in memory): refund its
+        credits and mark it failed, once.
+        """
         for r in self.store.list_in({"rendering"}):
             self.store.transition(r.id, "paid_held")
             log.info("requeued %s after restart", r.id)
+        for rid, n, kind in self.store.undelivered_iterations():
+            left = self.store.fail_iteration(rid, n, kind)
+            if left is not None:
+                log.info("refunded %s for iteration %s/%d lost in a restart (credits %d)",
+                         kind, rid, n, left)
 
     async def run(self) -> None:
         while True:
@@ -337,8 +346,8 @@ class ProviderService:
         # Called at most once per key: the caller drops the job from _iter_jobs right after.
         self._iter_failed.add(key)
         try:
-            left = self.store.refund(key[0], action)
-            log.info("refunded %s for failed iteration %s/%d (credits %d)", action, *key, left)
+            left = self.store.fail_iteration(key[0], key[1], action)
+            log.info("refunded %s for failed iteration %s/%d (credits %s)", action, *key, left)
         except Exception:
             log.exception("refund failed for iteration %s/%d", *key)
 
@@ -369,7 +378,8 @@ class ProviderService:
                 pending = r.state in ("invoiced", "paid_held", "rendering", "ready")
                 failed = r.state in ("cancelled", "expired")
             else:
-                pending, failed = key in self._iter_jobs, key in self._iter_failed
+                pending = key in self._iter_jobs
+                failed = it.failed or key in self._iter_failed
             its.append({"n": it.n, "kind": it.kind, "lyrics": it.lyrics, "style": it.style,
                         "preview_url": self._url(it.preview_path),
                         "blob_url": self._url(it.blob_path),
@@ -384,7 +394,7 @@ class ProviderService:
     def latest_text(self, rid: str) -> tuple[str, str]:
         for it in reversed(self.store.iterations(rid)):
             key = (rid, it.n)
-            if it.kind == "lyrics" and (key in self._iter_jobs or key in self._iter_failed
+            if it.kind == "lyrics" and (key in self._iter_jobs or key in self._iter_failed or it.failed
                                         or (it.lyrics, it.style) == ("", "")):
                 continue
             return it.lyrics, it.style

@@ -72,6 +72,7 @@ class Iteration:
     preview_path: str | None
     blob_path: str | None
     plain_path: str | None
+    failed: bool = False  # a later version that failed (its credits were refunded)
 
 
 _SCHEMA = """
@@ -100,6 +101,9 @@ class Store:
         self._db = sqlite3.connect(str(Path(path)), check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(_SCHEMA)
+        cols = {r[1] for r in self._db.execute("PRAGMA table_info(iterations)")}
+        if "failed" not in cols:  # databases from before M-12
+            self._db.execute("ALTER TABLE iterations ADD COLUMN failed INTEGER NOT NULL DEFAULT 0")
 
     def __repr__(self) -> str:
         return "Store()"
@@ -177,18 +181,65 @@ class Store:
         self.get(id)  # NotFound if missing
         with self._lock:
             self._db.execute(
-                "INSERT OR REPLACE INTO iterations VALUES (?,?,?,?,?)",
+                "INSERT OR REPLACE INTO iterations (request_id, n, kind, lyrics, style, failed)"
+                " VALUES (?,?,?,?,?,0)",
                 (id, n, kind, lyrics, style))
 
     def iterations(self, id: str) -> list[Iteration]:
         self.get(id)  # NotFound if missing
         with self._lock:
             rows = self._db.execute(
-                "SELECT i.n, i.kind, i.lyrics, i.style, a.preview_path, a.blob_path, a.plain_path"
-                " FROM iterations i LEFT JOIN artifacts a"
+                "SELECT i.n, i.kind, i.lyrics, i.style, a.preview_path, a.blob_path, a.plain_path,"
+                " i.failed FROM iterations i LEFT JOIN artifacts a"
                 " ON a.request_id = i.request_id AND a.iteration = i.n"
                 " WHERE i.request_id=? ORDER BY i.n", (id,)).fetchall()
-        return [Iteration(*r) for r in rows]
+        return [Iteration(*r[:7], failed=bool(r[7])) for r in rows]
+
+    def fail_iteration(self, id: str, n: int, action: str) -> int | None:
+        """Mark later version n failed and refund its cost, at most once.
+
+        Returns the credits left after the refund, or None if n was already failed (or is
+        not a later version), so a repeat never refunds twice.
+        """
+        if action not in self._costs:
+            raise ValueError(f"unknown action {action!r}")
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self._db.execute(
+                    "UPDATE iterations SET failed=1 WHERE request_id=? AND n=? AND n>0 AND failed=0",
+                    (id, n))
+                if cur.rowcount != 1:
+                    self._db.execute("COMMIT")
+                    return None
+                self._db.execute(
+                    "UPDATE requests SET credits_left = MIN(credits_left + ?, ?), updated_at=?"
+                    " WHERE id=? AND state='settled'",
+                    (self._costs[action], self._allowance, time.time(), id))
+                left = self._db.execute(
+                    "SELECT credits_left FROM requests WHERE id=?", (id,)).fetchone()[0]
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return left
+
+    def undelivered_iterations(self) -> list[tuple[str, int, str]]:
+        """(request id, n, kind) of later versions neither delivered nor failed.
+
+        A render is delivered once it has an artifact; a lyrics rewrite once its text is filled
+        in (it is recorded empty until the job is done).
+        """
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT i.request_id, i.n, i.kind FROM iterations i"
+                " JOIN requests r ON r.id = i.request_id"
+                " LEFT JOIN artifacts a ON a.request_id = i.request_id AND a.iteration = i.n"
+                " WHERE i.n > 0 AND i.failed = 0 AND r.state = 'settled' AND ("
+                "   (i.kind = 'lyrics' AND i.lyrics = '' AND i.style = '')"
+                "   OR (i.kind != 'lyrics' AND a.iteration IS NULL))"
+                " ORDER BY r.created_at, i.n").fetchall()
+        return [tuple(r) for r in rows]
 
     def spend(self, id: str, action: str) -> int:
         if action not in self._costs:

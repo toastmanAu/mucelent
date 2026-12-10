@@ -846,3 +846,46 @@ async def test_lost_job_clears_the_outage_clock(env, monkeypatch):
     assert env.rpc.cancelled == []
     assert env.store.get(req["id"]).state == "paid_held"
     env.broker.submit, env.broker.forget = real_submit, False
+
+
+async def _restart(env):
+    env.build()  # a new process: empty in-memory job tables
+    async with env.app.router.lifespan_context(env.app):
+        pass
+
+
+async def test_restart_refunds_iterations_that_were_in_flight(env):
+    req = await env.settled_request()
+    rid = req["id"]
+    r = await env.client.post(f"/requests/{rid}/iterations", json={"action": "instrumental"})
+    assert r.json() == {"n": 1, "credits_left": 8}
+    await env.svc.tick()  # delivered: keeps its credits
+    env.broker.hold = True
+    r = await env.client.post(f"/requests/{rid}/iterations", json={"action": "song"})
+    assert r.json() == {"n": 2, "credits_left": 5}
+    r = await env.client.post(f"/requests/{rid}/iterations", json={"action": "lyrics"})
+    assert r.json() == {"n": 3, "credits_left": 4}
+    await _restart(env)  # n=2 and n=3 were in flight and are now lost
+    assert env.store.get(rid).credits_left == 8
+    view = (await env.client.get(f"/requests/{rid}")).json()
+    by_n = {it["n"]: it for it in view["iterations"]}
+    assert (by_n[1]["pending"], by_n[1]["failed"]) == (False, False)
+    assert (by_n[2]["pending"], by_n[2]["failed"]) == (False, True)
+    assert (by_n[3]["pending"], by_n[3]["failed"]) == (False, True)
+    await _restart(env)  # refunded once, never twice
+    assert env.store.get(rid).credits_left == 8
+
+
+async def test_failed_iteration_stays_failed_and_unrefunded_after_restart(env):
+    req = await env.settled_request()
+    rid = req["id"]
+    env.broker.fail_kinds = {"song"}
+    await env.client.post(f"/requests/{rid}/iterations", json={"action": "song"})
+    await env.svc.tick()  # failed and refunded: back to 10
+    await env.client.post(f"/requests/{rid}/iterations", json={"action": "lyrics"})
+    await env.svc.tick()  # delivered lyrics: 9
+    assert env.store.get(rid).credits_left == 9
+    await _restart(env)
+    assert env.store.get(rid).credits_left == 9
+    view = (await env.client.get(f"/requests/{rid}")).json()
+    assert [it["failed"] for it in view["iterations"]] == [False, True, False]

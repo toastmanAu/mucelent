@@ -178,3 +178,25 @@ def test_refund_adds_cost_back_capped_at_allowance(store):
         store.refund(r.id, "bogus")
     with pytest.raises(NotFound):
         store.refund("missing", "song")
+
+
+def test_old_database_gains_iteration_failed_column(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.executescript(
+        "CREATE TABLE requests (id TEXT PRIMARY KEY, idea TEXT NOT NULL, kind TEXT NOT NULL,"
+        " lyrics TEXT NOT NULL, style TEXT NOT NULL, state TEXT NOT NULL, payment_hash TEXT, k BLOB,"
+        " credits_left INTEGER NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL);"
+        "CREATE TABLE iterations (request_id TEXT NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL,"
+        " lyrics TEXT NOT NULL, style TEXT NOT NULL, PRIMARY KEY (request_id, n));"
+        "INSERT INTO requests VALUES ('r', 'i', 'song', 'l', 's', 'settled', NULL, NULL, 7, 0, 0);"
+        "INSERT INTO iterations VALUES ('r', 0, 'song', 'l', 's'), ('r', 1, 'song', 'l', 's');")
+    db.commit()
+    db.close()
+    s = Store(path)
+    assert [it.failed for it in s.iterations("r")] == [False, False]
+    assert s.fail_iteration("r", 1, "song") == 10
+    assert s.fail_iteration("r", 1, "song") is None  # never twice
+    assert s.fail_iteration("r", 0, "song") is None  # the paid render is not a later version
+    assert s.get("r").credits_left == 10
