@@ -7,6 +7,7 @@ import type { ProviderEntry, ProviderSource } from "../src/providers.js";
 import {
   MAX_REGISTRY_DATA_BYTES,
   MAX_REGISTRY_ENTRIES,
+  MAX_REGISTRY_LOCKS,
   MAX_REGISTRY_PAGES,
   REGISTRY_CACHE_MS,
   REGISTRY_PREFIX_HEX,
@@ -47,9 +48,12 @@ function cellObj(data: string, block: number, opts: { type?: unknown; lock?: unk
 }
 const rec = (id: string, url: string, pk = PK_A) => JSON.stringify({ id, url, fnn_pubkey: pk });
 
-/** Serves get_cells pages in order and records every params array. */
-function fakeIndexer(pages: Array<{ objects: unknown[]; last_cursor: string }>) {
+type Page = { objects: unknown[]; last_cursor: string };
+/** Serves get_cells pages in order PER LOCK (keyed by args) and records every params array. */
+function fakeIndexer(pages: Page[] | Record<string, Page[]>) {
+  const byLock: Record<string, Page[]> = Array.isArray(pages) ? { [LOCK.args]: pages } : pages;
   const calls: unknown[][] = [];
+  const served: Record<string, number> = {};
   return {
     calls,
     requestor: {
@@ -57,11 +61,14 @@ function fakeIndexer(pages: Array<{ objects: unknown[]; last_cursor: string }>) 
         expect(method).toBe("get_cells");
         calls.push(params);
         if (params[3] === "0x") return { objects: [], last_cursor: "0x" }; // real node: forever empty
-        return pages[calls.length - 1] ?? { objects: [], last_cursor: "0x" };
+        const args = (params[0] as { script: { args: string } }).script.args;
+        const n = (served[args] = (served[args] ?? 0) + 1);
+        return byLock[args]?.[n - 1] ?? { objects: [], last_cursor: "0x" };
       },
     },
   };
 }
+const ONE = { locks: [LOCK] };
 
 describe("registry data encoding", () => {
   it("encodes prefix + JSON with keys in fixed order, and decodes it back", () => {
@@ -92,7 +99,7 @@ describe("fetchRegistry", () => {
       { objects: [cellObj(dataOf(rec("provider-b", "http://b.example:8501", PK_B)), 20), cellObj(dataOf(rec("provider-a", "https://a.example")), 10)], last_cursor: "0x" + "c1".repeat(20) },
       { objects: [], last_cursor: "0x" },
     ]);
-    const list = await fetchRegistry(idx);
+    const list = await fetchRegistry(idx, ONE);
     expect(list).toEqual([
       { id: "provider-b", url: "http://b.example:8501", fnn_pubkey: PK_B, lock_hash: LOCK_HASH, block_number: 20, out_point: expect.any(Object) },
       { id: "provider-a", url: "https://a.example", fnn_pubkey: PK_A, lock_hash: LOCK_HASH, block_number: 10, out_point: expect.any(Object) },
@@ -102,8 +109,9 @@ describe("fetchRegistry", () => {
     expect(order).toBe("desc");
     expect(after).toBe("0x" + "c1".repeat(20));
     expect(key).toMatchObject({
+      script: LOCK,
       script_type: "lock",
-      script_search_mode: "prefix",
+      script_search_mode: "exact",
       filter: { output_data: "0x4d554350524f5631", output_data_filter_mode: "prefix" },
     });
     expect(idx.calls[0]).toHaveLength(3); // first page: no `after` at all
@@ -111,7 +119,7 @@ describe("fetchRegistry", () => {
 
   it("never passes a terminal '0x' cursor back as `after` (even on a non-empty page)", async () => {
     const idx = fakeIndexer([{ objects: [cellObj(dataOf(rec("a", "https://a.example")), 1)], last_cursor: "0x" }]);
-    const list = await fetchRegistry(idx);
+    const list = await fetchRegistry(idx, ONE);
     expect(list.map((e) => e.id)).toEqual(["a"]);
     expect(idx.calls.some((p) => p[3] === "0x")).toBe(false);
     expect(idx.calls).toHaveLength(1);
@@ -122,7 +130,7 @@ describe("fetchRegistry", () => {
       { objects: [], last_cursor: "0x99" },
       { objects: [cellObj(dataOf(rec("never", "https://n.example")), 1)], last_cursor: "0x" },
     ]);
-    expect(await fetchRegistry(idx)).toEqual([]);
+    expect(await fetchRegistry(idx, ONE)).toEqual([]);
     expect(idx.calls).toHaveLength(1);
   });
 
@@ -147,7 +155,7 @@ describe("fetchRegistry", () => {
     objs.push(cellObj(dataOf(rec("typed", "https://t.example")), 5, { type: LOCK })); // has a type script
     objs.push(cellObj(dataOf(rec("badlock", "https://t.example")), 5, { lock: { code_hash: "0x12", hash_type: "nope", args: "0x" } }));
     objs.push(cellObj(dataOf(rec("good", "https://g.example")), 5));
-    const list = await fetchRegistry(fakeIndexer([{ objects: objs, last_cursor: "0x01" }, { objects: [], last_cursor: "0x" }]));
+    const list = await fetchRegistry(fakeIndexer([{ objects: objs, last_cursor: "0x01" }, { objects: [], last_cursor: "0x" }]), ONE);
     expect(list.map((e) => e.id)).toEqual(["good"]);
   });
 
@@ -157,7 +165,7 @@ describe("fetchRegistry", () => {
       { objects: [cellObj(dataOf(rec("a", "https://newest.example")), 300), cellObj(dataOf(rec("a", "https://mid.example")), 200)], last_cursor: "0x02" },
       { objects: [], last_cursor: "0x" },
     ]);
-    const list = await fetchRegistry(idx);
+    const list = await fetchRegistry(idx, ONE);
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ url: "https://newest.example", block_number: 300 });
   });
@@ -168,14 +176,46 @@ describe("fetchRegistry", () => {
       last_cursor: `0x${(i + 1).toString(16).padStart(2, "0")}`,
     }));
     const idx = fakeIndexer(pages);
-    const list = await fetchRegistry(idx);
+    const list = await fetchRegistry(idx, ONE);
     expect(idx.calls).toHaveLength(MAX_REGISTRY_PAGES);
     expect(list).toHaveLength(MAX_REGISTRY_PAGES);
   });
 
+  it("runs one exact-lock search per configured lock and merges them (newest wins across locks)", async () => {
+    const LOCK2 = { ...LOCK, args: "0x" + "c8".repeat(20) };
+    const LOCK2_HASH = ccc.Script.from({ codeHash: LOCK2.code_hash, hashType: "type", args: LOCK2.args }).hash();
+    const idx = fakeIndexer({
+      [LOCK.args]: [{ objects: [cellObj(dataOf(rec("a", "https://a-old.example")), 10)], last_cursor: "0x01" }, { objects: [], last_cursor: "0x" }],
+      [LOCK2.args]: [
+        { objects: [cellObj(dataOf(rec("a", "https://a-new.example")), 50, { lock: LOCK2 }), cellObj(dataOf(rec("b", "https://b.example", PK_B)), 40, { lock: LOCK2 })], last_cursor: "0x02" },
+        { objects: [], last_cursor: "0x" },
+      ],
+    });
+    const list = await fetchRegistry(idx, { locks: [LOCK, LOCK2] });
+    expect(list.map((e) => [e.id, e.url, e.lock_hash])).toEqual([
+      ["a", "https://a-new.example", LOCK2_HASH],
+      ["b", "https://b.example", LOCK2_HASH],
+    ]);
+    const searched = idx.calls.map((p) => (p[0] as { script: { args: string }; script_search_mode: string }));
+    expect(new Set(searched.map((k) => k.script.args))).toEqual(new Set([LOCK.args, LOCK2.args]));
+    expect(searched.every((k) => k.script_search_mode === "exact")).toBe(true);
+  });
+
+  it("skips a cell whose lock is not the lock that was searched", async () => {
+    const other = { ...LOCK, args: "0x" + "99".repeat(20) };
+    const idx = fakeIndexer([{ objects: [cellObj(dataOf(rec("sneaky", "https://s.example")), 9, { lock: other }), cellObj(dataOf(rec("ok", "https://o.example")), 8)], last_cursor: "0x01" }]);
+    expect((await fetchRegistry(idx, ONE)).map((e) => e.id)).toEqual(["ok"]);
+  });
+
+  it("with no configured locks, returns nothing and makes no query", async () => {
+    const idx = fakeIndexer([]);
+    expect(await fetchRegistry(idx, { locks: [] })).toEqual([]);
+    expect(idx.calls).toHaveLength(0);
+  });
+
   it("throws on an indexer error or a malformed answer (so the caller falls back)", async () => {
-    await expect(fetchRegistry({ requestor: { request: async () => { throw new Error("Indexer request timeout"); } } })).rejects.toThrow(/timeout/);
-    await expect(fetchRegistry({ requestor: { request: async () => ({ nope: 1 }) } })).rejects.toThrow(/malformed/);
+    await expect(fetchRegistry({ requestor: { request: async () => { throw new Error("Indexer request timeout"); } } }, ONE)).rejects.toThrow(/timeout/);
+    await expect(fetchRegistry({ requestor: { request: async () => ({ nope: 1 }) } }, ONE)).rejects.toThrow(/malformed/);
   });
 });
 
@@ -342,11 +382,33 @@ describe("RegistryDirectory connect-time pin", () => {
 });
 
 describe("config", () => {
+  const base = { FAUCET_PRIVKEY: "11".repeat(32) };
+  const L1 = `${LOCK.code_hash}:type:${LOCK.args}`;
+  const L2 = `${LOCK.code_hash}:type:0x${"c8".repeat(20)}`;
+
   it("REGISTRY and REGISTRY_ALLOW_LOOPBACK are off unless exactly 1", () => {
-    const base = { FAUCET_PRIVKEY: "11".repeat(32) };
-    expect(loadConfig(base)).toMatchObject({ registry: false, registryAllowLoopback: false });
-    expect(loadConfig({ ...base, REGISTRY: "1", REGISTRY_ALLOW_LOOPBACK: "1" })).toMatchObject({ registry: true, registryAllowLoopback: true });
+    expect(loadConfig(base)).toMatchObject({ registry: false, registryAllowLoopback: false, registryLocks: [] });
+    expect(loadConfig({ ...base, REGISTRY: "1", REGISTRY_ALLOW_LOOPBACK: "1", REGISTRY_LOCKS: L1 })).toMatchObject({ registry: true, registryAllowLoopback: true });
     expect(loadConfig({ ...base, REGISTRY: "true" })).toMatchObject({ registry: false });
+  });
+
+  it("REGISTRY_LOCKS parses full lock scripts, trims, lowercases and dedupes", () => {
+    const cfg = loadConfig({ ...base, REGISTRY: "1", REGISTRY_LOCKS: ` ${L1.toUpperCase().replace("0X", "0x").replace(":TYPE:", ":type:")} , ${L2},${L1}` });
+    expect(cfg.registryLocks).toEqual([LOCK, { ...LOCK, args: "0x" + "c8".repeat(20) }]);
+  });
+
+  it("REGISTRY=1 needs REGISTRY_LOCKS; malformed or more than 20 locks are refused", () => {
+    expect(() => loadConfig({ ...base, REGISTRY: "1" })).toThrow(/REGISTRY_LOCKS/);
+    for (const bad of [
+      "0x12:type:0x",
+      `${LOCK.code_hash}:typo:${LOCK.args}`,
+      `${LOCK.code_hash}:type:0x123`,
+      `${LOCK.code_hash}:type`,
+      `${LOCK.code_hash}:type:${LOCK.args}:extra`,
+      `${LOCK.code_hash}:type:0x${"00".repeat(257)}`,
+    ]) expect(() => loadConfig({ ...base, REGISTRY: "1", REGISTRY_LOCKS: bad }), bad).toThrow(/REGISTRY_LOCKS/);
+    const many = Array.from({ length: MAX_REGISTRY_LOCKS + 1 }, (_, i) => `${LOCK.code_hash}:type:0x${i.toString(16).padStart(40, "0")}`).join(",");
+    expect(() => loadConfig({ ...base, REGISTRY: "1", REGISTRY_LOCKS: many })).toThrow(/at most 20/);
   });
 });
 

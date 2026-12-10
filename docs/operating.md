@@ -223,13 +223,36 @@ MUCPROV1 cell with the same id, so it replaces instead of piling up. Fee rate 12
 pre-broadcast guard re-reads every input from its source tx (hash must match the out point) and
 refuses a fee of 0.01 CKB or more.
 
-**Site.** `REGISTRY=1` makes `/api/providers` read the registry: indexer `get_cells` with
-`filter.output_data` prefix `0x4d554350524f5631` (`output_data_filter_mode: "prefix"`), newest
-first, at most 10 pages, never resending the terminal `"0x"` cursor. Malformed cells are skipped;
-on a duplicate id the newest block wins. Each entry carries `registry: {id, lock_hash,
-block_number}` so it is visible who registered it. The result is cached 60 s. If the registry
-read fails, `/api/providers` answers from `providers.json` (that failure is also cached 60 s).
-`REGISTRY_ALLOW_LOOPBACK=1` is for local runs only. The production unit stays on `providers.json`.
+**Site.** `REGISTRY=1` makes `/api/providers` read the registry, and needs `REGISTRY_LOCKS`: a
+comma-separated list of the registrant lock scripts, each `codeHash:hashType:args` (hash type
+`type|data|data1|data2`, args at most 256 bytes, at most 20 locks; anything malformed refuses to
+start). For each lock the site runs one exact-lock indexer `get_cells` with `filter.output_data`
+prefix `0x4d554350524f5631` (`output_data_filter_mode: "prefix"`), newest first, at most 10
+pages per lock, never resending the terminal `"0x"` cursor. Cells not under the searched lock and
+malformed cells are skipped; on a duplicate id the newest block wins, across locks too. Each entry
+carries `registry: {id, lock_hash, block_number}` so it is visible who registered it. The result
+is cached 60 s. If the registry read fails, `/api/providers` answers from `providers.json` (that
+failure is also cached 60 s). A registry that answers with no cells is a success and lists
+nothing. `REGISTRY_ALLOW_LOOPBACK=1` is for local runs only. The production unit stays on
+`providers.json`. For the two demo providers (their fnn `default_funding_lock_script`):
+
+```bash
+REGISTRY_LOCKS=0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8:type:0x453389e7ddca0f8b3dde92a6e6734893ef90a998,0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8:type:0xc81f1819d87a84e04259a2763c39f8f68aac8c7f
+```
+
+(A registration made with a different key needs that key's lock here instead.)
+
+**Why an allowlist of locks, not a global scan.** The indexer needs a script in every search
+key. With no type script on the cell, the only global query is "secp256k1 lock code, empty args
+prefix, data prefix MUCPROV1": the node then scans every secp cell on the chain. On 2026-12-11
+that hit the indexer's 10 s timeout (`-1200 Indexer request timeout`) on testnet.ckb.dev,
+testnet.ckbapp.dev and the 192.168.68.134 node, every time. An exact-lock query with the same data
+filter answered in about 220 ms (provider-a's lock, empty result, three curl runs 0.219-0.220 s;
+`fetchRegistry` over both demo locks 380 ms). A registry type script would give a cheap global
+index key, but none is deployed, so discovery is NOT permissionless in this phase: a provider is
+listed only after the operator adds its lock to `REGISTRY_LOCKS`. **Roadmap:** deploy a registry
+type script (MUCPROV1 cells under one well-known type) for permissionless discovery by a single
+exact type search.
 
 **Trust model (accepted for this phase).** Anyone can create a MUCPROV1 cell, for any id.
 The site does not trust the registry more than `providers.json`:
@@ -248,15 +271,6 @@ The site does not trust the registry more than `providers.json`:
   name itself and refuses the socket unless every address passes the same check, so a
   DNS-rebinding host cannot swap in an internal address after the early pre-check. Redirects are
   refused (`redirect: "error"`), so a 302 cannot lead to an internal url either.
-
-**Known limit: the indexer scan.** The indexer needs a script in every search key, so the site
-searches the secp256k1 lock code with an empty args prefix: only secp-locked registrations are
-found, and the node scans every secp cell for the data prefix. On 2026-12-11 that query hit the
-indexer's 10 s timeout (`-1200 Indexer request timeout`) on testnet.ckb.dev, testnet.ckbapp.dev
-and the 192.168.68.134 node. A one-byte args prefix answered in 1.5 s, and an exact lock with the
-same data filter is fast. So on public testnet `REGISTRY=1` currently falls back to
-`providers.json`. Discovery needs a cheap index key: a well-known registry type script, or a
-fixed list of registrant locks.
 
 ## Reboot check
 

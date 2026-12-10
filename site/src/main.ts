@@ -43,6 +43,7 @@ const fileProviders = new ProviderDirectory(providerUrls);
 const providers = cfg.registry
   ? new RegistryDirectory(client, fileProviders, {
       allowLoopback: cfg.registryAllowLoopback,
+      locks: cfg.registryLocks,
       log: (line) => console.error(`mucelent-site: ${line}`),
     })
   : fileProviders;

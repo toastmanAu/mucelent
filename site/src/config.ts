@@ -1,5 +1,6 @@
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseRegistryLocks, type RegistryLock } from "./registry.js";
 
 export interface Config {
   faucetPrivkey: `0x${string}`;
@@ -13,6 +14,8 @@ export interface Config {
   registry: boolean;
   /** REGISTRY_ALLOW_LOOPBACK=1: let registry urls point at loopback (local runs only). */
   registryAllowLoopback: boolean;
+  /** REGISTRY_LOCKS: the registrant locks whose MUCPROV1 cells are listed (at most 20). */
+  registryLocks: RegistryLock[];
 }
 
 /** A startup configuration problem. Its message never contains a secret value. */
@@ -38,6 +41,16 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   if (rpcUrl !== undefined && !/^(https?|wss?):\/\//.test(rpcUrl)) {
     throw new ConfigError("CKB_RPC_URL must be an http(s) or ws(s) URL");
   }
+  const registry = env.REGISTRY?.trim() === "1";
+  let registryLocks: RegistryLock[];
+  try {
+    registryLocks = parseRegistryLocks(env.REGISTRY_LOCKS ?? "");
+  } catch (e) {
+    throw new ConfigError(e instanceof Error ? e.message : "REGISTRY_LOCKS is malformed");
+  }
+  if (registry && registryLocks.length === 0) {
+    throw new ConfigError("REGISTRY=1 needs REGISTRY_LOCKS (comma-separated codeHash:hashType:args lock scripts)");
+  }
   return {
     faucetPrivkey: `0x${raw.replace(/^0x/, "").toLowerCase()}`,
     port,
@@ -46,7 +59,8 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     dbPath: env.LIMITS_DB?.trim() || join(siteDir, "data", "limits.sqlite"),
     webDist: env.WEB_DIST?.trim() || resolve(siteDir, "..", "web", "dist"),
     providersFile: env.PROVIDERS_FILE?.trim() || join(siteDir, "providers.json"),
-    registry: env.REGISTRY?.trim() === "1",
+    registry,
+    registryLocks,
     registryAllowLoopback: env.REGISTRY_ALLOW_LOOPBACK?.trim() === "1",
   };
 }

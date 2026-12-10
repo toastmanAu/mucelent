@@ -16,16 +16,38 @@ export const REGISTRY_PAGE_SIZE = 100;
 export const MAX_REGISTRY_ENTRIES = 20;
 export const REGISTRY_CACHE_MS = 60_000;
 
+/** At most this many registrant locks are searched (one exact get_cells search each). */
+export const MAX_REGISTRY_LOCKS = 20;
+const MAX_LOCK_ARGS_BYTES = 256;
+
+/** A lock script in the indexer's raw JSON shape. */
+export interface RegistryLock {
+  code_hash: string;
+  hash_type: string;
+  args: string;
+}
+
 /**
- * The search key's lock: testnet secp256k1_blake160_sighash_all with an EMPTY args prefix, i.e.
- * every cell under that lock code. The indexer requires a script in every search key, so
- * registrations under other lock codes are not found. See docs/operating.md for the cost.
+ * Parses REGISTRY_LOCKS: comma-separated `codeHash:hashType:args` lock scripts. Lowercased and
+ * deduplicated; throws on anything malformed or on more than 20 locks.
  */
-export const SECP256K1_TESTNET_LOCK_PREFIX = {
-  code_hash: "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8",
-  hash_type: "type",
-  args: "0x",
-} as const;
+export function parseRegistryLocks(value: string): RegistryLock[] {
+  const out: RegistryLock[] = [];
+  const seen = new Set<string>();
+  for (const part of value.split(",").map((p) => p.trim()).filter(Boolean)) {
+    const m = /^(0x[0-9a-f]{64}):(type|data|data1|data2):(0x(?:[0-9a-f]{2})*)$/.exec(part.toLowerCase());
+    if (!m || (m[3]!.length - 2) / 2 > MAX_LOCK_ARGS_BYTES) {
+      throw new Error(`REGISTRY_LOCKS: not a codeHash:hashType:args lock script: ${part}`);
+    }
+    const lock = { code_hash: m[1]!, hash_type: m[2]!, args: m[3]! };
+    const key = `${lock.code_hash}:${lock.hash_type}:${lock.args}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(lock);
+  }
+  if (out.length > MAX_REGISTRY_LOCKS) throw new Error(`REGISTRY_LOCKS: at most ${MAX_REGISTRY_LOCKS} locks`);
+  return out;
+}
 
 export interface RegistryRecord {
   id: string;
@@ -150,22 +172,42 @@ function newer(a: [bigint, bigint, bigint], b: [bigint, bigint, bigint]): boolea
 }
 
 /**
- * Every MUCPROV1 cell the indexer knows (secp256k1 locks only), newest first, one entry per id
- * (the newest block wins). At most 10 pages are read; malformed cells are skipped. Throws when
- * the indexer fails, so the caller can fall back.
+ * The MUCPROV1 cells of the configured registrant locks: one exact-lock indexer search per lock
+ * with an output_data prefix filter, newest first, at most 10 pages per lock. Malformed cells,
+ * and cells not under the searched lock, are skipped; on a duplicate id the newest block wins
+ * (across locks too). Throws when the indexer fails, so the caller can fall back.
  */
 export async function fetchRegistry(
   client: { requestor: RawRpc },
-  opts: { lock?: { code_hash: string; hash_type: string; args: string } } = {},
+  opts: { locks: readonly RegistryLock[] },
 ): Promise<RegistryEntry[]> {
+  const best = new Map<string, { entry: RegistryEntry; order: [bigint, bigint, bigint] }>();
+  for (const lock of opts.locks.slice(0, MAX_REGISTRY_LOCKS)) {
+    const lockHash = rawLockHash(lock);
+    if (!lockHash) continue;
+    for (const parsed of await searchLock(client, lock)) {
+      if (parsed.entry.lock_hash !== lockHash) continue; // the node answered for another lock
+      const prev = best.get(parsed.entry.id);
+      if (!prev || newer(parsed.order, prev.order)) best.set(parsed.entry.id, parsed);
+    }
+  }
+  return [...best.values()]
+    .sort((a, b) => (newer(a.order, b.order) ? -1 : newer(b.order, a.order) ? 1 : 0))
+    .map((p) => p.entry);
+}
+
+async function searchLock(
+  client: { requestor: RawRpc },
+  lock: RegistryLock,
+): Promise<Array<{ entry: RegistryEntry; order: [bigint, bigint, bigint] }>> {
   const searchKey = {
-    script: opts.lock ?? SECP256K1_TESTNET_LOCK_PREFIX,
+    script: lock,
     script_type: "lock",
-    script_search_mode: "prefix",
+    script_search_mode: "exact",
     filter: { output_data: REGISTRY_PREFIX_HEX, output_data_filter_mode: "prefix" },
     with_data: true,
   };
-  const best = new Map<string, { entry: RegistryEntry; order: [bigint, bigint, bigint] }>();
+  const found: Array<{ entry: RegistryEntry; order: [bigint, bigint, bigint] }> = [];
   let after: string | undefined;
   for (let page = 0; page < MAX_REGISTRY_PAGES; page++) {
     const params: unknown[] = [searchKey, "desc", `0x${REGISTRY_PAGE_SIZE.toString(16)}`];
@@ -178,9 +220,7 @@ export async function fetchRegistry(
     if (res.objects.length === 0) break; // exhausted
     for (const obj of res.objects) {
       const parsed = parseObject(obj);
-      if (!parsed) continue;
-      const prev = best.get(parsed.entry.id);
-      if (!prev || newer(parsed.order, prev.order)) best.set(parsed.entry.id, parsed);
+      if (parsed) found.push(parsed);
     }
     const cursor = res.last_cursor;
     // A real node answers "0x" on an exhausted scan, and get_cells(after: "0x") returns nothing
@@ -188,9 +228,7 @@ export async function fetchRegistry(
     if (typeof cursor !== "string" || cursor === "0x" || cursor === "") break;
     after = cursor;
   }
-  return [...best.values()]
-    .sort((a, b) => (newer(a.order, b.order) ? -1 : newer(b.order, a.order) ? 1 : 0))
-    .map((p) => p.entry);
+  return found;
 }
 
 // --- SSRF guard -------------------------------------------------------------------------------
@@ -301,6 +339,8 @@ export interface RegistryDirectoryOpts {
   now?: () => number;
   timeoutMs?: number;
   log?: (line: string) => void;
+  /** Registrant locks to search (REGISTRY_LOCKS). */
+  locks?: readonly RegistryLock[];
   fetchRegistry?: () => Promise<RegistryEntry[]>;
 }
 
@@ -349,7 +389,7 @@ export class RegistryDirectory implements ProviderSource {
   private async refresh(): Promise<void> {
     let entries: RegistryEntry[];
     try {
-      entries = await (this.opts.fetchRegistry ?? (() => fetchRegistry(this.client)))();
+      entries = await (this.opts.fetchRegistry ?? (() => fetchRegistry(this.client, { locks: this.opts.locks ?? [] })))();
     } catch (e) {
       this.opts.log?.(`registry read failed, using providers.json: ${e instanceof Error ? e.message : String(e)}`);
       this.state = { at: this.now(), entries: null, dir: null };
