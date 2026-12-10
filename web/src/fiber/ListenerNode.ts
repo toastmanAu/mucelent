@@ -153,7 +153,7 @@ function hexU(o: Obj, k: string, what: string): bigint {
   if (!HEX_U_RE.test(v) || v.length > 2 + 32) throw new FiberProtocolError(`${what}.${k}: expected a hex number`);
   return BigInt(v);
 }
-function hash32(v: unknown): string | null {
+export function hash32(v: unknown): string | null {
   if (typeof v !== "string") return null;
   const h = v.toLowerCase();
   return HASH_RE.test(h) ? h : null;
