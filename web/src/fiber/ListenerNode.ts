@@ -1,0 +1,381 @@
+// The listener's own Fiber node. It pays the provider's hold invoice, and once the provider
+// settles, its own get_payment reveals the preimage K, which is the song's decryption key.
+//
+// Every Fiber RPC response is untrusted (a BYO node, or a fiber-js build we do not control):
+// the fields we read are validated, and a preimage is believed only after sha256(K) == hash.
+
+import { lockToAddress, type Script } from "./ckb";
+
+// ---- constants -------------------------------------------------------------------------
+
+export const SHANNONS_PER_CKB = 100_000_000n;
+/** Default channel funding: 500 CKB. */
+export const DEFAULT_FUNDING_SHANNONS = 500n * SHANNONS_PER_CKB;
+/** On-chain headroom above the funding for fees and the cell reserve. */
+export const OPEN_HEADROOM_SHANNONS = 100n * SHANNONS_PER_CKB;
+export const POLL_MS = 2_000;
+export const MAX_BACKOFF_MS = 10_000;
+export const CHANNEL_READY_TIMEOUT_MS = 5 * 60_000;
+export const PEER_CONNECT_TIMEOUT_MS = 30_000;
+export const CKB_TESTNET_CHAIN_HASH = "0x10639e0895502b5688a6be8cf69460d76541bfa4821629d86d62ba0aae3f9606";
+
+export interface NodeTiming {
+  pollMs: number;
+  maxBackoffMs: number;
+  channelReadyTimeoutMs: number;
+  peerConnectTimeoutMs: number;
+}
+export const DEFAULT_TIMING: NodeTiming = {
+  pollMs: POLL_MS,
+  maxBackoffMs: MAX_BACKOFF_MS,
+  channelReadyTimeoutMs: CHANNEL_READY_TIMEOUT_MS,
+  peerConnectTimeoutMs: PEER_CONNECT_TIMEOUT_MS,
+};
+
+// ---- public types ------------------------------------------------------------------------
+
+export interface ChannelInfo { state: string; localBalance: bigint }
+export type PreimageResult =
+  | { status: "Success"; preimage: Uint8Array }
+  | { status: "Failed"; error: string };
+
+export interface ListenerNode {
+  start(): Promise<void>;
+  ckbAddress(): Promise<string>;
+  onchainBalance(): Promise<bigint>;
+  /** The best channel to that peer (ready first, then pending, then closing); null if none or only closed. */
+  channelTo(peerPubkey: string): Promise<ChannelInfo | null>;
+  /** Resolves once a channel to the peer is ChannelReady (reusing or waiting for an existing one). */
+  openChannel(peerPubkey: string, wsAddr: string, fundingShannons?: bigint, signal?: AbortSignal): Promise<void>;
+  /** Sends the payment and returns at once; use waitPreimage to follow it. */
+  pay(invoice: string): Promise<{ paymentHash: string }>;
+  /**
+   * Polls until the payment is definitively Success (with a verified preimage) or Failed.
+   * Rejects only when `signal` aborts.
+   */
+  waitPreimage(paymentHash: string, signal?: AbortSignal): Promise<PreimageResult>;
+  /** The node's secret key as hex, for the listener's own backup. */
+  exportKey(): Promise<string>;
+}
+
+// ---- errors ------------------------------------------------------------------------------
+
+export class FiberError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+/** The node answered with an error (JSON-RPC error object, or a fiber-js command error). */
+export class FiberRpcError extends FiberError {
+  constructor(readonly method: string, message: string, readonly code: number | null = null) {
+    super(`${method}: ${message}`);
+  }
+}
+/** The node could not be reached (network failure, timeout, HTTP error). */
+export class FiberUnavailableError extends FiberError {}
+/** The node answered something we cannot trust or parse. */
+export class FiberProtocolError extends FiberError {}
+export class WrongNetworkError extends FiberError {
+  constructor(readonly chainHash: string) { super("this Fiber node is not on CKB testnet"); }
+}
+export class InsufficientFundsError extends FiberError {
+  constructor(readonly have: bigint, readonly need: bigint) {
+    super(`not enough CKB to open the channel: have ${have} shannons, need ${need}`);
+  }
+}
+export class PeerConnectError extends FiberError {}
+export class ChannelOpenTimeoutError extends FiberError {}
+export class ChannelClosedError extends FiberError {
+  constructor(readonly state: string | null) {
+    super(`the channel closed before it became ready${state ? ` (state ${state})` : ""}`);
+  }
+}
+
+// ---- validation helpers ----------------------------------------------------------------
+
+type Obj = Record<string, unknown>;
+const HASH_RE = /^0x[0-9a-f]{64}$/;
+const HEX_U_RE = /^0x[0-9a-f]+$/;
+
+export function obj(v: unknown, what: string): Obj {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) throw new FiberProtocolError(`${what}: expected an object`);
+  return v as Obj;
+}
+export function str(o: Obj, k: string, what: string): string {
+  const v = o[k];
+  if (typeof v !== "string") throw new FiberProtocolError(`${what}.${k}: expected a string`);
+  return v;
+}
+function hexU(o: Obj, k: string, what: string): bigint {
+  const v = str(o, k, what).toLowerCase();
+  if (!HEX_U_RE.test(v) || v.length > 2 + 32) throw new FiberProtocolError(`${what}.${k}: expected a hex number`);
+  return BigInt(v);
+}
+function hash32(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const h = v.toLowerCase();
+  return HASH_RE.test(h) ? h : null;
+}
+
+export function parseScript(v: unknown, what: string): Script {
+  const o = obj(v, what);
+  const code_hash = str(o, "code_hash", what).toLowerCase();
+  const hash_type = str(o, "hash_type", what);
+  const args = str(o, "args", what).toLowerCase();
+  if (!HASH_RE.test(code_hash)) throw new FiberProtocolError(`${what}.code_hash: expected 32-byte hex`);
+  if (hash_type !== "data" && hash_type !== "type" && hash_type !== "data1" && hash_type !== "data2") {
+    throw new FiberProtocolError(`${what}.hash_type: unknown value`);
+  }
+  if (!/^0x([0-9a-f]{2})*$/.test(args)) throw new FiberProtocolError(`${what}.args: expected hex bytes`);
+  return { code_hash, hash_type, args };
+}
+
+/** A compressed secp256k1 pubkey as fnn prints it: 66 lowercase hex chars, no 0x. */
+export function normalizePubkey(pubkey: string): string {
+  const p = pubkey.toLowerCase().replace(/^0x/, "");
+  if (!/^0[23][0-9a-f]{64}$/.test(p)) throw new TypeError("peer pubkey must be a 33-byte compressed secp256k1 key in hex");
+  return p;
+}
+
+function normalizePaymentHash(h: string): string {
+  const n = hash32(h);
+  if (!n) throw new TypeError("payment hash must be 32 bytes of 0x-prefixed hex");
+  return n;
+}
+
+export function hexToBytes(h: string): Uint8Array {
+  const s = h.replace(/^0x/, "");
+  const out = new Uint8Array(s.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.slice(2 * i, 2 * i + 2), 16);
+  return out;
+}
+export function bytesToHex(b: Uint8Array): string {
+  return "0x" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+export async function sha256(b: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", b as BufferSource));
+}
+
+// ---- timing helpers ----------------------------------------------------------------------
+
+/** Next retry delay after a transient error: starts at the poll interval, doubles, caps at max. */
+export function nextBackoff(prev: number, pollMs = POLL_MS, maxMs = MAX_BACKOFF_MS): number {
+  return prev <= 0 ? Math.min(pollMs, maxMs) : Math.min(prev * 2, maxMs);
+}
+
+export function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("aborted", "AbortError");
+}
+
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortReason(signal));
+    const onAbort = () => { clearTimeout(t); reject(abortReason(signal!)); };
+    const t = setTimeout(() => { signal?.removeEventListener("abort", onAbort); resolve(); }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+// ---- channel states --------------------------------------------------------------------
+
+const PENDING_STATES = new Set([
+  "NegotiatingFunding", "CollaboratingFundingTx", "SigningCommitment", "AwaitingTxSignatures", "AwaitingChannelReady",
+]);
+const READY = "ChannelReady";
+
+function rank(state: string): number {
+  if (state === READY) return 0;
+  if (PENDING_STATES.has(state)) return 1;
+  return 2;
+}
+
+interface ParsedChannel { pubkey: string; state: string; localBalance: bigint }
+
+function parseChannels(v: unknown): ParsedChannel[] {
+  const o = obj(v, "list_channels");
+  const list = o["channels"];
+  if (!Array.isArray(list)) throw new FiberProtocolError("list_channels.channels: expected an array");
+  return list.map((c, i) => {
+    const what = `list_channels.channels[${i}]`;
+    const co = obj(c, what);
+    const state = str(obj(co["state"], `${what}.state`), "state_name", `${what}.state`);
+    return { pubkey: str(co, "pubkey", what).toLowerCase().replace(/^0x/, ""), state, localBalance: hexU(co, "local_balance", what) };
+  });
+}
+
+// ---- shared implementation ------------------------------------------------------------
+
+/**
+ * Everything that is the same for a fiber-js node, a BYO fnn and the fake: the subclass only
+ * supplies `call` (one Fiber RPC), the CKB capacity lookup, start-up and the key.
+ */
+export abstract class FiberNodeBase implements ListenerNode {
+  protected readonly timing: NodeTiming;
+  private fundingLock: Script | null = null;
+
+  protected constructor(timing: Partial<NodeTiming> = {}) {
+    this.timing = { ...DEFAULT_TIMING, ...timing };
+  }
+
+  /** One Fiber RPC. `params` undefined means "no parameters". Throws FiberError subclasses. */
+  protected abstract call(method: string, params?: Obj): Promise<unknown>;
+  /** Live capacity (shannons) of cells under this lock. */
+  protected abstract fetchCapacity(lock: Script): Promise<bigint>;
+  abstract start(): Promise<void>;
+  abstract exportKey(): Promise<string>;
+
+  /** node_info, checked to be CKB testnet; remembers the funding lock. */
+  protected async loadNodeInfo(): Promise<Script> {
+    const info = obj(await this.call("node_info"), "node_info");
+    const chain = str(info, "chain_hash", "node_info").toLowerCase();
+    if (chain !== CKB_TESTNET_CHAIN_HASH) throw new WrongNetworkError(chain);
+    this.fundingLock = parseScript(info["default_funding_lock_script"], "node_info.default_funding_lock_script");
+    return this.fundingLock;
+  }
+
+  private async lock(): Promise<Script> {
+    return this.fundingLock ?? this.loadNodeInfo();
+  }
+
+  async ckbAddress(): Promise<string> {
+    return lockToAddress(await this.lock(), "ckt");
+  }
+
+  async onchainBalance(): Promise<bigint> {
+    return this.fetchCapacity(await this.lock());
+  }
+
+  async channelTo(peerPubkey: string): Promise<ChannelInfo | null> {
+    const peer = normalizePubkey(peerPubkey);
+    const all = parseChannels(await this.call("list_channels", { pubkey: peer }));
+    // Filter again ourselves: the node's answer is untrusted, and fiber-js may ignore the filter.
+    const mine = all.filter((c) => c.pubkey === peer && c.state !== "Closed");
+    mine.sort((a, b) => rank(a.state) - rank(b.state) || (b.localBalance > a.localBalance ? 1 : b.localBalance < a.localBalance ? -1 : 0));
+    const best = mine[0];
+    return best ? { state: best.state, localBalance: best.localBalance } : null;
+  }
+
+  async openChannel(
+    peerPubkey: string, wsAddr: string, fundingShannons: bigint = DEFAULT_FUNDING_SHANNONS, signal?: AbortSignal,
+  ): Promise<void> {
+    const peer = normalizePubkey(peerPubkey);
+    if (typeof wsAddr !== "string" || !wsAddr.startsWith("/") || !wsAddr.includes("/p2p/")) {
+      throw new TypeError("wsAddr must be a multiaddr ending in /p2p/<peer id>");
+    }
+    if (fundingShannons <= 0n) throw new TypeError("fundingShannons must be positive");
+    signal?.throwIfAborted();
+
+    // A reused channel still needs a live connection to the peer (after a page reload the
+    // browser node has none), or send_payment finds no route.
+    const existing = await this.channelTo(peer);
+    if (existing?.state === READY) return this.connect(peer, wsAddr, signal);
+    if (existing && PENDING_STATES.has(existing.state)) {
+      await this.connect(peer, wsAddr, signal);
+      return this.waitReady(peer, true, signal);
+    }
+
+    const need = fundingShannons + OPEN_HEADROOM_SHANNONS;
+    const have = await this.onchainBalance();
+    if (have < need) throw new InsufficientFundsError(have, need);
+
+    await this.connect(peer, wsAddr, signal);
+    const opened = obj(await this.call("open_channel", {
+      pubkey: peer, funding_amount: "0x" + fundingShannons.toString(16), public: false,
+    }), "open_channel");
+    str(opened, "temporary_channel_id", "open_channel");
+    return this.waitReady(peer, false, signal);
+  }
+
+  private async connect(peer: string, address: string, signal?: AbortSignal): Promise<void> {
+    if (await this.isConnected(peer)) return;
+    await this.call("connect_peer", { address });
+    const deadline = Date.now() + this.timing.peerConnectTimeoutMs;
+    while (!(await this.isConnected(peer))) {
+      if (Date.now() >= deadline) throw new PeerConnectError(`could not connect to the provider's node at ${address}`);
+      await sleep(Math.min(1_000, this.timing.pollMs), signal);
+    }
+  }
+
+  private async isConnected(peer: string): Promise<boolean> {
+    const o = obj(await this.call("list_peers"), "list_peers");
+    const peers = o["peers"];
+    if (!Array.isArray(peers)) throw new FiberProtocolError("list_peers.peers: expected an array");
+    return peers.some((p, i) => str(obj(p, `list_peers.peers[${i}]`), "pubkey", "list_peers.peers").toLowerCase().replace(/^0x/, "") === peer);
+  }
+
+  /**
+   * Polls until a channel to `peer` is ready. Once a pending channel has been seen, losing it
+   * (gone, closing, closed) is a ChannelClosedError; transient RPC errors are retried.
+   */
+  private async waitReady(peer: string, seenPending: boolean, signal?: AbortSignal): Promise<void> {
+    const deadline = Date.now() + this.timing.channelReadyTimeoutMs;
+    let seen = seenPending;
+    for (;;) {
+      signal?.throwIfAborted();
+      let ch: ChannelInfo | null | undefined;
+      try {
+        ch = await this.channelTo(peer);
+      } catch (e) {
+        if (!(e instanceof FiberError)) throw e;
+        ch = undefined; // transient: try again
+      }
+      if (ch?.state === READY) return;
+      if (ch && PENDING_STATES.has(ch.state)) seen = true;
+      else if (ch !== undefined && seen) throw new ChannelClosedError(ch?.state ?? null);
+      if (Date.now() >= deadline) {
+        throw new ChannelOpenTimeoutError(
+          `the channel was not ready after ${Math.round(this.timing.channelReadyTimeoutMs / 1000)} s${ch ? ` (state ${ch.state})` : ""}`);
+      }
+      await sleep(this.timing.pollMs, signal);
+    }
+  }
+
+  async pay(invoice: string): Promise<{ paymentHash: string }> {
+    if (typeof invoice !== "string" || invoice.trim() === "") throw new TypeError("invoice must be a non-empty string");
+    const o = obj(await this.call("send_payment", { invoice: invoice.trim() }), "send_payment");
+    const h = hash32(o["payment_hash"]);
+    if (!h) throw new FiberProtocolError("send_payment.payment_hash: expected 32-byte hex");
+    return { paymentHash: h };
+  }
+
+  async waitPreimage(paymentHash: string, signal?: AbortSignal): Promise<PreimageResult> {
+    const want = normalizePaymentHash(paymentHash);
+    let backoff = 0;
+    for (;;) {
+      signal?.throwIfAborted();
+      let delay = this.timing.pollMs;
+      try {
+        const result = await this.checkPayment(want);
+        if (result) return result;
+        backoff = 0;
+      } catch (e) {
+        if (signal?.aborted) throw abortReason(signal);
+        if (!(e instanceof FiberError)) throw e;
+        // Transient or unparseable: keep the payment alive, back off.
+        backoff = nextBackoff(backoff, this.timing.pollMs, this.timing.maxBackoffMs);
+        delay = backoff;
+      }
+      await sleep(delay, signal);
+    }
+  }
+
+  /** One get_payment. Returns a terminal result, null to keep polling; throws FiberError to back off. */
+  private async checkPayment(want: string): Promise<PreimageResult | null> {
+    const o = obj(await this.call("get_payment", { payment_hash: want }), "get_payment");
+    if (hash32(o["payment_hash"]) !== want) throw new FiberProtocolError("get_payment answered for a different payment hash");
+    const status = str(o, "status", "get_payment");
+    if (status === "Failed") {
+      const err = o["failed_error"];
+      return { status: "Failed", error: typeof err === "string" && err !== "" ? err.slice(0, 500) : "Failed" };
+    }
+    if (status !== "Success") return null; // Created, Inflight, or a status we do not know yet
+    const pre = hash32(o["payment_preimage"]);
+    if (!pre) return { status: "Failed", error: "the node reported Success without a valid preimage" };
+    const preimage = hexToBytes(pre);
+    if (bytesToHex(await sha256(preimage)) !== want) {
+      return { status: "Failed", error: "the node reported a preimage that does not match the payment hash" };
+    }
+    return { status: "Success", preimage };
+  }
+}

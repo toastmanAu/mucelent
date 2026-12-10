@@ -136,3 +136,15 @@ Mucelent's own code is written for this project; these are installed from npm, n
 
 The app footer shows the licence attributions ("Powered by Stability AI" linking to
 https://stability.ai/, and "YuE2 by M-A-P (CC BY-NC 4.0)").
+
+
+## Listener Fiber node (Task 13)
+
+Installed from npm into `web/`, pinned exactly; not copied.
+
+| Package | Version | Licence | Use |
+|---|---|---|---|
+| @nervosnetwork/fiber-js | 0.11.0-rc2 | MIT | Fiber node in the browser (wasm + workers), used by `BrowserNode` |
+| yaml | 2.9.1 | ISC | Editing fiber-js's default config (failsafe schema) for a browser node |
+
+fiber-js brings `async-mutex` (MIT) and `stream-browserify` (MIT); see the lock file.

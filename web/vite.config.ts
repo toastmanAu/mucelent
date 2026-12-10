@@ -13,5 +13,8 @@ export default defineConfig({
   plugins: [react()],
   server: { headers: isolation },
   preview: { headers: isolation },
+  // fiber-js ships its own inline workers and wasm; pre-bundling breaks them.
+  optimizeDeps: { exclude: ["@nervosnetwork/fiber-js"] },
+  worker: { format: "es" },
   test: { environment: "jsdom", include: ["src/**/*.test.{ts,tsx}"] },
 });

@@ -1,0 +1,475 @@
+import "fake-indexeddb/auto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import failedFixture from "./__fixtures__/get_payment-failed.json";
+import successFixture from "./__fixtures__/get_payment-success.json";
+import { BrowserNode, type FiberLike } from "./BrowserNode";
+import { lockToAddress } from "./ckb";
+import { FakeFiberStore, FakeNode } from "./FakeNode";
+import {
+  ChannelClosedError,
+  ChannelOpenTimeoutError,
+  DEFAULT_FUNDING_SHANNONS,
+  FiberProtocolError,
+  InsufficientFundsError,
+  POLL_MS,
+  nextBackoff,
+  type NodeTiming,
+} from "./ListenerNode";
+import { InvalidNodeUrlError, RpcNode, WrongNetworkError } from "./RpcNode";
+
+const FAST: NodeTiming = { pollMs: 2, maxBackoffMs: 10, channelReadyTimeoutMs: 400, peerConnectTimeoutMs: 100 };
+const TESTNET_CHAIN_HASH = "0x10639e0895502b5688a6be8cf69460d76541bfa4821629d86d62ba0aae3f9606";
+const PROVIDER_A = "0266c510efde4a6aff3dc2a018b995ee501584b924caa519ef9a867f796fb879f2";
+const WS_A = "/ip4/127.0.0.1/tcp/8240/ws/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw";
+/** A fake store where provider-a is reachable at WS_A. */
+function storeWith(opts: ConstructorParameters<typeof FakeFiberStore>[0]): FakeFiberStore {
+  const s = new FakeFiberStore(opts);
+  s.reachable.set(WS_A, PROVIDER_A);
+  return s;
+}
+const CKB = 100_000_000n;
+const fromHex = (h: string) => Uint8Array.from(h.slice(2).match(/../g)!.map((x) => parseInt(x, 16)));
+const toHex = (b: Uint8Array) => "0x" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+async function sha256Hex(b: Uint8Array): Promise<string> {
+  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", b as BufferSource)));
+}
+const SECP_LOCK = {
+  code_hash: "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8",
+  hash_type: "type" as const,
+  args: "0x453389e7ddca0f8b3dde92a6e6734893ef90a998",
+};
+
+// ---- mocked JSON-RPC fetch ------------------------------------------------------------
+
+type Handler = (method: string, params: unknown) => unknown;
+interface Call { method: string; params: unknown; body: Record<string, unknown>; headers: Headers }
+
+function rpcFetch(handler: Handler) {
+  const calls: Call[] = [];
+  const fn = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    const params = body["params"] as unknown[];
+    calls.push({ method: String(body["method"]), params: params[0], body, headers: new Headers(init?.headers) });
+    const out = handler(String(body["method"]), params[0]);
+    if (out instanceof Response) return out;
+    if (out instanceof Error) throw out;
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: body["id"], result: out }), { status: 200 });
+  });
+  return { fn: fn as unknown as typeof fetch, calls };
+}
+const nodeInfo = (chain = TESTNET_CHAIN_HASH) => ({
+  pubkey: "035b7e57ad978570307fd05433064a7ec6fe2df3c5d6ceedf484d9a9bf3342ebd0",
+  chain_hash: chain,
+  default_funding_lock_script: SECP_LOCK,
+});
+
+// ---- brief's tests ------------------------------------------------------------------
+
+describe("waitPreimage", () => {
+  it("waitPreimage returns preimage from getPayment payment_preimage", async () => {
+    const { fn, calls } = rpcFetch((m) => (m === "get_payment" ? successFixture : nodeInfo()));
+    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
+    const r = await node.waitPreimage(successFixture.payment_hash);
+    expect(r.status).toBe("Success");
+    if (r.status !== "Success") throw new Error("unreachable");
+    expect(toHex(r.preimage)).toBe(successFixture.payment_preimage);
+    expect(await sha256Hex(r.preimage)).toBe(successFixture.payment_hash);
+    expect(calls[0]?.params).toEqual({ payment_hash: successFixture.payment_hash });
+  });
+
+  it("waitPreimage reports Failed after cancel", async () => {
+    const { fn } = rpcFetch(() => failedFixture);
+    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
+    const r = await node.waitPreimage(failedFixture.payment_hash);
+    expect(r).toEqual({ status: "Failed", error: "InvoiceCancelled" });
+  });
+
+  it("waitPreimage reports Failed after cancel (FakeNode)", async () => {
+    const store = new FakeFiberStore();
+    const node = new FakeNode(store, FAST);
+    const preimage = new Uint8Array(32).fill(7);
+    const hash = await sha256Hex(preimage);
+    const { paymentHash } = await node.pay(store.invoice(hash));
+    const p = node.waitPreimage(paymentHash);
+    setTimeout(() => store.fail(hash, "InvoiceCancelled"), 10);
+    expect(await p).toEqual({ status: "Failed", error: "InvoiceCancelled" });
+  });
+
+  it("resumes request after reload", async () => {
+    const store = new FakeFiberStore();
+    const preimage = crypto.getRandomValues(new Uint8Array(32));
+    const hash = await sha256Hex(preimage);
+    const before = new FakeNode(store, FAST);
+    await before.start();
+    expect((await before.pay(store.invoice(hash))).paymentHash).toBe(hash);
+    // "Reload": a brand-new instance on the same storage still sees the payment.
+    const after = new FakeNode(store, FAST);
+    await after.start();
+    const p = after.waitPreimage(hash);
+    setTimeout(() => store.settle(hash, preimage), 10);
+    const r = await p;
+    expect(r.status).toBe("Success");
+    if (r.status === "Success") expect(toHex(r.preimage)).toBe(toHex(preimage));
+  });
+});
+
+describe("openChannel", () => {
+  it("openChannel reuses existing ready channel", async () => {
+    const store = storeWith({ balanceShannons: 10_000n * CKB });
+    store.addChannel(PROVIDER_A, "ChannelReady", 380n * CKB);
+    store.peers.add(PROVIDER_A);
+    const node = new FakeNode(store, FAST);
+    await node.start();
+    await node.openChannel(PROVIDER_A, WS_A);
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(0);
+    expect(store.calls.filter((c) => c.method === "connect_peer")).toHaveLength(0);
+    expect(await node.channelTo(PROVIDER_A)).toEqual({ state: "ChannelReady", localBalance: 380n * CKB });
+  });
+});
+
+describe("openChannel reconnect", () => {
+  it("reuses a ready channel after a reload but reconnects the peer, so payments can route", async () => {
+    const store = storeWith({ balanceShannons: 0n });
+    store.addChannel(PROVIDER_A, "ChannelReady", 380n * CKB);
+    const node = new FakeNode(store, FAST);
+    await node.openChannel(PROVIDER_A, WS_A);
+    expect(store.calls.filter((c) => c.method === "connect_peer").map((c) => c.params)).toEqual([{ address: WS_A }]);
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(0);
+    expect(store.peers.has(PROVIDER_A)).toBe(true);
+  });
+});
+
+describe("RpcNode URL", () => {
+  it("RpcNode refuses non-http(s) URLs", () => {
+    for (const u of ["ws://127.0.0.1:8227", "file:///etc/passwd", "javascript:alert(1)", "127.0.0.1:8227", "", "ftp://x"]) {
+      expect(() => new RpcNode(u), u).toThrow(InvalidNodeUrlError);
+    }
+    expect(() => new RpcNode("http://127.0.0.1:8227")).not.toThrow();
+    expect(() => new RpcNode("https://fnn.example.com/rpc")).not.toThrow();
+  });
+});
+
+// ---- ruling 2: trust the preimage only after verifying it ----------------------------
+
+describe("preimage verification", () => {
+  it("a doctored preimage (sha256 mismatch) is Failed, never Success", async () => {
+    const doctored = { ...successFixture, payment_preimage: successFixture.payment_preimage.replace(/c8$/, "c9") };
+    const { fn } = rpcFetch(() => doctored);
+    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
+    const r = await node.waitPreimage(successFixture.payment_hash);
+    expect(r.status).toBe("Failed");
+  });
+
+  it("Success with a missing or malformed preimage is Failed", async () => {
+    for (const bad of [undefined, "0x1234", "nothex", 42]) {
+      const { fn } = rpcFetch(() => ({ ...successFixture, payment_preimage: bad }));
+      const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
+      expect((await node.waitPreimage(successFixture.payment_hash)).status, String(bad)).toBe("Failed");
+    }
+  });
+
+  it("FakeNode settled with the wrong preimage is Failed", async () => {
+    const store = new FakeFiberStore();
+    const hash = await sha256Hex(new Uint8Array(32).fill(1));
+    const node = new FakeNode(store, FAST);
+    await node.pay(store.invoice(hash));
+    store.settle(hash, new Uint8Array(32).fill(2));
+    expect((await node.waitPreimage(hash)).status).toBe("Failed");
+  });
+
+  it("a response for a different payment hash is not trusted", async () => {
+    let n = 0;
+    const { fn } = rpcFetch(() => (++n < 3 ? successFixture : failedFixture));
+    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
+    // The mismatched answers are ignored (retried); only the matching Failed counts.
+    const r = await node.waitPreimage(failedFixture.payment_hash);
+    expect(r.status).toBe("Failed");
+    expect(n).toBe(3);
+  });
+});
+
+// ---- ruling 3: polling -------------------------------------------------------------
+
+describe("waitPreimage polling", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("polls every 2 s by default and keeps going through Created and Inflight", async () => {
+    expect(POLL_MS).toBe(2000);
+    vi.useFakeTimers();
+    const store = new FakeFiberStore();
+    const node = new FakeNode(store);
+    const hash = "0x" + "ab".repeat(32);
+    await node.pay(store.invoice(hash));
+    store.setStatus(hash, "Created");
+    const ac = new AbortController();
+    const p = node.waitPreimage(hash, ac.signal);
+    p.catch(() => {});
+    const polls = () => store.calls.filter((c) => c.method === "get_payment").length;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(polls()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(polls()).toBe(1);
+    store.setStatus(hash, "Inflight");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(polls()).toBe(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(polls()).toBe(3);
+    ac.abort();
+    await expect(p).rejects.toThrow();
+  });
+
+  it("transient RPC errors are retried and do not fail the payment", async () => {
+    let n = 0;
+    const { fn } = rpcFetch(() => {
+      n++;
+      if (n === 1) return new TypeError("fetch failed");
+      if (n === 2) return new Response("bad gateway", { status: 502 });
+      if (n === 3) return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -1, message: "busy" } }));
+      if (n === 4) return new Response("not json{", { status: 200 });
+      if (n === 5) return { status: "SomethingNew" };
+      if (n === 6) return { ...successFixture, status: "Inflight", payment_preimage: undefined };
+      return successFixture;
+    });
+    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
+    const r = await node.waitPreimage(successFixture.payment_hash);
+    expect(r.status).toBe("Success");
+    expect(n).toBe(7);
+  });
+
+  it("backoff doubles from the poll interval and caps at 10 s", () => {
+    const seq: number[] = [];
+    let b = 0;
+    for (let i = 0; i < 5; i++) seq.push((b = nextBackoff(b)));
+    expect(seq).toEqual([2000, 4000, 8000, 10000, 10000]);
+  });
+
+  it("honours the abort signal", async () => {
+    const store = new FakeFiberStore();
+    const node = new FakeNode(store, FAST);
+    const hash = "0x" + "cd".repeat(32);
+    await node.pay(store.invoice(hash));
+    const ac = new AbortController();
+    const p = node.waitPreimage(hash, ac.signal);
+    setTimeout(() => ac.abort(new DOMException("stop", "AbortError")), 10);
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("rejects a malformed payment hash argument", async () => {
+    const node = new FakeNode(new FakeFiberStore(), FAST);
+    await expect(node.waitPreimage("0x1234")).rejects.toThrow(TypeError);
+  });
+});
+
+// ---- ruling 6: openChannel -------------------------------------------------------------
+
+describe("openChannel paths", () => {
+  it("waits for a pending channel instead of opening a second one", async () => {
+    const store = storeWith({ balanceShannons: 10_000n * CKB });
+    store.addChannel(PROVIDER_A, "AwaitingTxSignatures", 500n * CKB);
+    const node = new FakeNode(store, FAST);
+    await node.openChannel(PROVIDER_A, WS_A);
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(0);
+    expect((await node.channelTo(PROVIDER_A))?.state).toBe("ChannelReady");
+  });
+
+  it("connects over ws and opens with 500 CKB by default, then waits for ChannelReady", async () => {
+    expect(DEFAULT_FUNDING_SHANNONS).toBe(500n * CKB);
+    const store = storeWith({ balanceShannons: 600n * CKB });
+    const node = new FakeNode(store, FAST);
+    await node.openChannel("0x" + PROVIDER_A.toUpperCase().replace(/^0/, "0"), WS_A);
+    const connect = store.calls.find((c) => c.method === "connect_peer");
+    expect(connect?.params).toEqual({ address: WS_A });
+    const open = store.calls.find((c) => c.method === "open_channel");
+    expect(open?.params).toEqual({ pubkey: PROVIDER_A, funding_amount: "0xba43b7400", public: false });
+    expect((await node.channelTo(PROVIDER_A))?.state).toBe("ChannelReady");
+  });
+
+  it("refuses to open when the balance is below funding + 100 CKB", async () => {
+    const store = storeWith({ balanceShannons: 599n * CKB });
+    const node = new FakeNode(store, FAST);
+    const err = await node.openChannel(PROVIDER_A, WS_A).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(InsufficientFundsError);
+    expect(err).toMatchObject({ have: 599n * CKB, need: 600n * CKB });
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(0);
+  });
+
+  it("fails clearly when the channel never becomes ready", async () => {
+    const store = storeWith({ balanceShannons: 10_000n * CKB, openBehaviour: "stall" });
+    const node = new FakeNode(store, FAST);
+    await expect(node.openChannel(PROVIDER_A, WS_A)).rejects.toBeInstanceOf(ChannelOpenTimeoutError);
+  });
+
+  it("fails clearly when the channel closes during negotiation", async () => {
+    const store = storeWith({ balanceShannons: 10_000n * CKB, openBehaviour: "close" });
+    const node = new FakeNode(store, FAST);
+    await expect(node.openChannel(PROVIDER_A, WS_A)).rejects.toBeInstanceOf(ChannelClosedError);
+  });
+
+  it("honours an abort signal while waiting", async () => {
+    const store = storeWith({ balanceShannons: 10_000n * CKB, openBehaviour: "stall" });
+    const node = new FakeNode(store, { ...FAST, channelReadyTimeoutMs: 60_000 });
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(new DOMException("stop", "AbortError")), 20);
+    await expect(node.openChannel(PROVIDER_A, WS_A, DEFAULT_FUNDING_SHANNONS, ac.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("channelTo ignores closed channels and other peers", async () => {
+    const store = new FakeFiberStore();
+    store.addChannel(PROVIDER_A, "Closed", 1n);
+    store.addChannel("03d49ff2f3e8162aa69cf53ea00042db8dd680b330a8cf02f389e00b95c990be53", "ChannelReady", 5n);
+    expect(await new FakeNode(store, FAST).channelTo(PROVIDER_A)).toBeNull();
+  });
+
+  it("a malformed list_channels response is a protocol error", async () => {
+    const { fn } = rpcFetch((m) => (m === "list_channels" ? { channels: [{ pubkey: PROVIDER_A, state: "ChannelReady" }] } : nodeInfo()));
+    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
+    await expect(node.channelTo(PROVIDER_A)).rejects.toBeInstanceOf(FiberProtocolError);
+  });
+});
+
+// ---- ruling 7: pay ---------------------------------------------------------------------
+
+describe("pay", () => {
+  it("sends the invoice and returns the payment hash without polling", async () => {
+    const { fn, calls } = rpcFetch(() => ({ payment_hash: successFixture.payment_hash, status: "Created" }));
+    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
+    expect(await node.pay("fibt1invoice")).toEqual({ paymentHash: successFixture.payment_hash });
+    expect(calls.map((c) => c.method)).toEqual(["send_payment"]);
+    expect(calls[0]?.params).toEqual({ invoice: "fibt1invoice" });
+  });
+
+  it("a send_payment answer without a valid hash is a protocol error", async () => {
+    const { fn } = rpcFetch(() => ({ status: "Created" }));
+    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
+    await expect(node.pay("fibt1invoice")).rejects.toBeInstanceOf(FiberProtocolError);
+  });
+});
+
+// ---- ruling 5: RpcNode transport --------------------------------------------------------
+
+describe("RpcNode transport", () => {
+  it("sends JSON-RPC 2.0 with params wrapped in a 1-element list, plus an optional bearer token", async () => {
+    const { fn, calls } = rpcFetch(() => nodeInfo());
+    await new RpcNode("http://127.0.0.1:8227", { fetch: fn }).start();
+    expect(calls[0]?.body).toMatchObject({ jsonrpc: "2.0", method: "node_info", params: [] });
+    expect(calls[0]?.headers.get("authorization")).toBeNull();
+    const t = rpcFetch(() => ({ payment_hash: successFixture.payment_hash }));
+    await new RpcNode("http://127.0.0.1:8227", { fetch: t.fn, token: "biscuit-xyz" }).pay("fibt1x");
+    expect(t.calls[0]?.body["params"]).toEqual([{ invoice: "fibt1x" }]);
+    expect(t.calls[0]?.headers.get("authorization")).toBe("Bearer biscuit-xyz");
+  });
+
+  it("start refuses a node that is not on CKB testnet", async () => {
+    const { fn } = rpcFetch(() => nodeInfo("0x92b197aa1fba0f63633922c61c92375c9c074a93e85963554f5499fe1450d0e5"));
+    await expect(new RpcNode("http://127.0.0.1:8227", { fetch: fn }).start()).rejects.toBeInstanceOf(WrongNetworkError);
+  });
+
+  it("ckbAddress derives the testnet address from the node's funding lock", async () => {
+    const { fn } = rpcFetch(() => nodeInfo());
+    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn });
+    expect(await node.ckbAddress()).toBe(
+      "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsq29xwy70hw2p79nmh5j5mn8xjyna7g2nxq0tplw6");
+  });
+
+  it("onchainBalance asks the CKB indexer for the funding lock's capacity", async () => {
+    const node = rpcFetch(() => nodeInfo());
+    const ckb = rpcFetch(() => ({ capacity: "0x2540be400", block_number: "0x1" }));
+    const n = new RpcNode("http://127.0.0.1:8227", { fetch: node.fn, ckbFetch: ckb.fn });
+    expect(await n.onchainBalance()).toBe(100n * CKB);
+    expect(ckb.calls[0]?.body["params"]).toEqual([{ script: SECP_LOCK, script_type: "lock" }]);
+  });
+
+  it("exportKey is refused: the key lives in the listener's own fnn", async () => {
+    await expect(new RpcNode("http://127.0.0.1:8227").exportKey()).rejects.toThrow(/own fnn/);
+  });
+});
+
+// ---- ckb address ---------------------------------------------------------------------
+
+describe("lockToAddress", () => {
+  it("matches the addresses recorded in the spike", () => {
+    expect(lockToAddress(SECP_LOCK)).toBe(
+      "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsq29xwy70hw2p79nmh5j5mn8xjyna7g2nxq0tplw6");
+  });
+});
+
+// ---- ruling 4: BrowserNode keys -----------------------------------------------------
+
+function fakeFiber() {
+  const starts: { fiberKey: Uint8Array; ckbKey: Uint8Array | undefined; prefix: string | undefined; config: string }[] = [];
+  const fiber: FiberLike = {
+    getDefaultConfig: () => 'fiber:\n  listening_addr: "/ip4/0.0.0.0/tcp/8228"\n  bootnode_addrs:\n    - "/ip4/1.2.3.4/tcp/8228/p2p/Qm"\n  announce_listening_addr: true\nckb:\n  rpc_url: "x"\n',
+    start: async (config, fiberKey, ckbKey, _spec, _lvl, prefix) => { starts.push({ fiberKey, ckbKey, prefix, config }); },
+    invokeCommand: async (name) => (name === "node_info" ? nodeInfo() : {}),
+    stop: async () => {},
+  };
+  return { fiber, starts };
+}
+
+describe("BrowserNode keys", () => {
+  it("generates the key once, stores it in its own IndexedDB store, and reuses it", async () => {
+    const keyDbName = `keys-${Math.random()}`;
+    const a = fakeFiber();
+    const first = new BrowserNode({ keyDbName, createFiber: () => a.fiber });
+    await first.start();
+    const exported = await first.exportKey();
+    expect(exported).toMatch(/^0x[0-9a-f]{128}$/);
+    const b = fakeFiber();
+    const second = new BrowserNode({ keyDbName, createFiber: () => b.fiber });
+    await second.start();
+    expect(await second.exportKey()).toBe(exported);
+    expect(toHex(b.starts[0]!.fiberKey)).toBe(toHex(a.starts[0]!.fiberKey));
+    expect(toHex(b.starts[0]!.ckbKey!)).toBe(toHex(a.starts[0]!.ckbKey!));
+    // the backup is exactly the two keys fiber-js was started with, and they differ
+    expect(toHex(a.starts[0]!.fiberKey) + toHex(a.starts[0]!.ckbKey!).slice(2)).toBe(exported);
+    expect(toHex(a.starts[0]!.fiberKey)).not.toBe(toHex(a.starts[0]!.ckbKey!));
+    const dbs = (await indexedDB.databases()).map((d) => d.name);
+    expect(dbs).toContain(keyDbName);
+    expect(dbs).not.toContain("mucelent-requests");
+  });
+
+  it("importKey restores a backup and refuses to replace a different stored key", async () => {
+    const backup = "0x" + "01".repeat(32) + "02".repeat(32);
+    const f = fakeFiber();
+    const node = new BrowserNode({ keyDbName: `k-${Math.random()}`, createFiber: () => f.fiber });
+    await node.importKey(backup);
+    await node.importKey(backup.toUpperCase().replace("0X", "0x")); // same key again: fine
+    await node.start();
+    expect(toHex(f.starts[0]!.fiberKey)).toBe("0x" + "01".repeat(32));
+    expect(toHex(f.starts[0]!.ckbKey!)).toBe("0x" + "02".repeat(32));
+    await expect(node.importKey("0x" + "03".repeat(32) + "04".repeat(32))).rejects.toThrow(/already stored/);
+    expect(await node.exportKey()).toBe(backup);
+    await expect(node.importKey("0x1234")).rejects.toThrow(TypeError);
+    await expect(node.importKey("0x" + "00".repeat(64))).rejects.toThrow(TypeError);
+  });
+
+  it("different browsers (key stores) get different keys", async () => {
+    const a = new BrowserNode({ keyDbName: `k-${Math.random()}`, createFiber: () => fakeFiber().fiber });
+    const b = new BrowserNode({ keyDbName: `k-${Math.random()}`, createFiber: () => fakeFiber().fiber });
+    await a.start(); await b.start();
+    expect(await a.exportKey()).not.toBe(await b.exportKey());
+  });
+
+  it("never logs the key", async () => {
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((m) => vi.spyOn(console, m));
+    const f = fakeFiber();
+    const node = new BrowserNode({ keyDbName: `k-${Math.random()}`, createFiber: () => f.fiber });
+    await node.start();
+    const key = (await node.exportKey()).slice(2);
+    const logged = spies.flatMap((s) => s.mock.calls.flat().map(String)).join("\n");
+    for (const k of [key, toHex(f.starts[0]!.fiberKey).slice(2), toHex(f.starts[0]!.ckbKey!).slice(2)]) {
+      expect(logged).not.toContain(k);
+    }
+    expect(f.starts[0]!.config).not.toContain(key);
+    spies.forEach((s) => s.mockRestore());
+  });
+
+  it("starts fiber-js with a browser config: no tcp listener announced, own IndexedDB prefix", async () => {
+    const f = fakeFiber();
+    await new BrowserNode({ keyDbName: `k-${Math.random()}`, createFiber: () => f.fiber }).start();
+    const { config, prefix } = f.starts[0]!;
+    expect(config).toContain("announce_listening_addr: false");
+    expect(config).not.toContain("1.2.3.4");
+    expect(prefix).toBe("/mucelent-node");
+  });
+});
