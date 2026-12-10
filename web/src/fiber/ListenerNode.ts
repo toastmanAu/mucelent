@@ -35,6 +35,10 @@ export const DEFAULT_TIMING: NodeTiming = {
 // ---- public types ------------------------------------------------------------------------
 
 export interface ChannelInfo { state: string; localBalance: bigint }
+/** What an invoice asks for, as decoded by the listener's own node. */
+export interface InvoiceInfo { paymentHash: string; amountShannons: bigint; currency: string }
+/** The only invoice currency Mucelent pays: Fiber on CKB testnet. */
+export const INVOICE_CURRENCY = "Fibt";
 export type PreimageResult =
   | { status: "Success"; preimage: Uint8Array }
   | { status: "Failed"; error: string };
@@ -52,11 +56,14 @@ export interface ListenerNode {
    * flight does not change its address or amount); across tabs, Web Locks serialise them.
    */
   openChannel(peerPubkey: string, wsAddr: string, fundingShannons?: bigint, signal?: AbortSignal): Promise<void>;
+  /** Decodes an invoice through this node (for showing "you are about to pay X CKB"). */
+  inspectInvoice(invoice: string): Promise<InvoiceInfo>;
   /**
-   * Sends the payment and returns at once. `expectedPaymentHash` is the hash the provider
-   * returned with the invoice; if the node reports a different hash, this throws
-   * PaymentHashMismatchError. Callers must waitPreimage on the provider's hash, never on one
-   * the node echoes.
+   * Decodes the invoice first and refuses, before anything is sent, unless its payment hash is
+   * `expectedPaymentHash` (the hash the provider returned with it; PaymentHashMismatchError)
+   * and its currency is Fibt with a positive amount (InvoiceRejectedError). Then sends the
+   * payment and returns at once; the node's echoed hash is checked again as a second layer.
+   * Callers must waitPreimage on the provider's hash, never on one the node echoes.
    */
   pay(invoice: string, expectedPaymentHash: string): Promise<{ paymentHash: string }>;
   /**
@@ -104,10 +111,14 @@ export class InvalidPeerAddressError extends FiberError {
   constructor(readonly address: string) { super("the provider's peer address must be a ws/wss multiaddr ending in /p2p/<peer id>"); }
 }
 export class PaymentHashMismatchError extends FiberProtocolError {
-  constructor(readonly expected: string, readonly reported: string) {
-    super("the node paid an invoice whose payment hash differs from the provider's");
+  constructor(readonly expected: string, readonly reported: string, readonly sent = false) {
+    super(sent
+      ? "the node reported a payment hash that differs from the provider's after sending"
+      : "the invoice's payment hash differs from the one the provider returned; not paying");
   }
 }
+/** The invoice is valid but not one we will pay (wrong currency, no amount); nothing was sent. */
+export class InvoiceRejectedError extends FiberError {}
 /** waitPreimage stopped on an unexpected local error; the payment's fate is unknown. */
 export class WaitPreimageError extends FiberError {
   constructor(cause: unknown) {
@@ -179,6 +190,11 @@ export function validateWsMultiaddr(addr: unknown): string {
   const port = m ? Number(m[2]) : 0;
   if (!m || port < 1 || port > 65535) throw new InvalidPeerAddressError(String(addr).slice(0, 200));
   return a;
+}
+
+function normalizeInvoice(invoice: string): string {
+  if (typeof invoice !== "string" || invoice.trim() === "") throw new TypeError("invoice must be a non-empty string");
+  return invoice.trim();
 }
 
 function normalizePaymentHash(h: string): string {
@@ -424,13 +440,30 @@ export abstract class FiberNodeBase implements ListenerNode {
     }
   }
 
+  async inspectInvoice(invoice: string): Promise<InvoiceInfo> {
+    const inv = normalizeInvoice(invoice);
+    const parsed = obj(obj(await this.call("parse_invoice", { invoice: inv }), "parse_invoice")["invoice"], "parse_invoice.invoice");
+    const currency = str(parsed, "currency", "parse_invoice.invoice");
+    const paymentHash = hash32(obj(parsed["data"], "parse_invoice.invoice.data")["payment_hash"]);
+    if (!paymentHash) throw new FiberProtocolError("parse_invoice.invoice.data.payment_hash: expected 32-byte hex");
+    if (parsed["amount"] === undefined || parsed["amount"] === null) throw new InvoiceRejectedError("the invoice has no amount");
+    const amountShannons = hexU(parsed, "amount", "parse_invoice.invoice");
+    return { paymentHash, amountShannons, currency };
+  }
+
   async pay(invoice: string, expectedPaymentHash: string): Promise<{ paymentHash: string }> {
-    if (typeof invoice !== "string" || invoice.trim() === "") throw new TypeError("invoice must be a non-empty string");
+    const inv = normalizeInvoice(invoice);
     const expected = normalizePaymentHash(expectedPaymentHash);
-    const o = obj(await this.call("send_payment", { invoice: invoice.trim() }), "send_payment");
+    // Decode with our own node and check before sending: a provider could hand over an invoice
+    // for a different hash, settle it with its own preimage, and never reveal K.
+    const info = await this.inspectInvoice(inv);
+    if (info.currency !== INVOICE_CURRENCY) throw new InvoiceRejectedError(`the invoice is for ${info.currency.slice(0, 16) || "an unknown currency"}, not ${INVOICE_CURRENCY}`);
+    if (info.amountShannons <= 0n) throw new InvoiceRejectedError("the invoice amount is zero");
+    if (info.paymentHash !== expected) throw new PaymentHashMismatchError(expected, info.paymentHash);
+    const o = obj(await this.call("send_payment", { invoice: inv }), "send_payment");
     const h = hash32(o["payment_hash"]);
     if (!h) throw new FiberProtocolError("send_payment.payment_hash: expected 32-byte hex");
-    if (h !== expected) throw new PaymentHashMismatchError(expected, h);
+    if (h !== expected) throw new PaymentHashMismatchError(expected, h, true);
     return { paymentHash: expected };
   }
 

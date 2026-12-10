@@ -10,6 +10,7 @@ export type OpenBehaviour = "ready" | "stall" | "close";
 
 interface FakePayment { status: FakePaymentStatus; preimage?: string; error?: string }
 interface FakeChannel { id: string; pubkey: string; state: string; localBalance: bigint; fate: OpenBehaviour; polls: number }
+interface FakeInvoice { hash: string; amountShannons: bigint; currency: string }
 export interface FakeCall { method: string; params: Record<string, unknown> | undefined }
 
 const FAKE_LOCK: Script = {
@@ -38,20 +39,23 @@ export class FakeFiberStore {
   failNext = 0;
   /** Same format as BrowserNode.exportKey: fiberKey(32) ‖ ckbKey(32), hex. */
   readonly key = "0x" + "11".repeat(32) + "22".repeat(32);
-  private readonly invoices = new Map<string, string>();
+  private readonly invoices = new Map<string, FakeInvoice>();
 
   constructor(opts: FakeStoreOptions = {}) {
     this.balance = opts.balanceShannons ?? 0n;
     this.openBehaviour = opts.openBehaviour ?? "ready";
   }
 
-  /** A fake invoice string for `paymentHash` that FakeNode.pay accepts. */
-  invoice(paymentHash: string): string {
-    const inv = `fakeinvoice:${paymentHash.toLowerCase()}`;
-    this.invoices.set(inv, paymentHash.toLowerCase());
+  /** A fake invoice string for `paymentHash` that FakeNode decodes and pays (20 CKB, Fibt by default). */
+  invoice(paymentHash: string, opts: { amountShannons?: bigint; currency?: string } = {}): string {
+    const hash = paymentHash.toLowerCase();
+    const amountShannons = opts.amountShannons ?? 20n * 100_000_000n;
+    const currency = opts.currency ?? "Fibt";
+    const inv = `fakeinvoice:${currency}:${amountShannons}:${hash}`;
+    this.invoices.set(inv, { hash, amountShannons, currency });
     return inv;
   }
-  invoiceHash(invoice: string): string | undefined {
+  invoiceInfo(invoice: string): FakeInvoice | undefined {
     return this.invoices.get(invoice);
   }
 
@@ -122,8 +126,14 @@ export class FakeNode extends FiberNodeBase {
         return { channels: this.advanceChannels().map((c) => ({
           channel_id: c.id, pubkey: c.pubkey, state: { state_name: c.state }, local_balance: "0x" + c.localBalance.toString(16),
         })) };
+      case "parse_invoice": {
+        const inv = s.invoiceInfo(String(params?.["invoice"]));
+        if (!inv) throw new FiberRpcError(method, "invalid invoice");
+        // Same shape as fnn's real answer (see __fixtures__/parse_invoice.json).
+        return { invoice: { currency: inv.currency, amount: "0x" + inv.amountShannons.toString(16), data: { timestamp: "0x0", payment_hash: inv.hash, attrs: [] } } };
+      }
       case "send_payment": {
-        const hash = s.invoiceHash(String(params?.["invoice"]));
+        const hash = s.invoiceInfo(String(params?.["invoice"]))?.hash;
         if (!hash) throw new FiberRpcError(method, "invalid invoice");
         if (!s.payments.has(hash)) s.payments.set(hash, { status: "Inflight" });
         return { payment_hash: hash, status: "Created" };

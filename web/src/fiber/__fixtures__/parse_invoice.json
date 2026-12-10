@@ -1,0 +1,28 @@
+{
+  "invoice": {
+    "currency": "Fibt",
+    "amount": "0x77359400",
+    "signature": "1d1503070e0618051408041809070f12060e051f06190d1e060201020a1b0d0213140e100c0d120e09011404061408120a1c07011f0819100e061705060f0b171f0b04130d131b180c0d0005130d030002060b08150b0a041f110e031716021b161f001f001c0000",
+    "data": {
+      "timestamp": "0x1a2609b8a7f",
+      "payment_hash": "0xe9db6db6a70ad8663b3df26edd99e0d89a04a737bd0195ed1b9a0067341997ae",
+      "attrs": [
+        {
+          "description": "mucelent spike hold invoice"
+        },
+        {
+          "expiry_time": "0xe10"
+        },
+        {
+          "final_htlc_minimum_expiry_delta": "0x927c00"
+        },
+        {
+          "hash_algorithm": "sha256"
+        },
+        {
+          "payee_public_key": "0266c510efde4a6aff3dc2a018b995ee501584b924caa519ef9a867f796fb879f2"
+        }
+      ]
+    }
+  }
+}

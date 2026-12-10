@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import failedFixture from "./__fixtures__/get_payment-failed.json";
+import parseFixture from "./__fixtures__/parse_invoice.json";
 import successFixture from "./__fixtures__/get_payment-success.json";
 import { BrowserNode, type FiberLike } from "./BrowserNode";
 import { lockToAddress } from "./ckb";
@@ -12,6 +13,7 @@ import {
   FiberProtocolError,
   InsufficientFundsError,
   InvalidPeerAddressError,
+  InvoiceRejectedError,
   PaymentHashMismatchError,
   WaitPreimageError,
   POLL_MS,
@@ -430,26 +432,81 @@ describe("openChannel paths", () => {
 // ---- ruling 7: pay ---------------------------------------------------------------------
 
 describe("pay", () => {
-  it("refuses when the node's echoed hash differs from the provider's hash", async () => {
-    const { fn } = rpcFetch(() => ({ payment_hash: failedFixture.payment_hash, status: "Created" }));
-    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
-    const err = await node.pay("fibt1invoice", successFixture.payment_hash).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(PaymentHashMismatchError);
-    await expect(node.pay("fibt1invoice", "0x1234")).rejects.toThrow(TypeError);
+  const H = parseFixture.invoice.data.payment_hash;
+  /** parse_invoice answers `parsed`; send_payment echoes `echo` (default: the parsed hash). */
+  const payNode = (parsed: unknown = parseFixture, echo: string = H) => {
+    const r = rpcFetch((m) => (m === "parse_invoice" ? parsed : { payment_hash: echo, status: "Created" }));
+    return { node: new RpcNode("http://127.0.0.1:8227", { fetch: r.fn, timing: FAST }), calls: r.calls };
+  };
+  const sends = (calls: { method: string }[]) => calls.filter((c) => c.method === "send_payment").length;
+
+  it("inspectInvoice reads the real parse_invoice fixture", async () => {
+    const { node, calls } = payNode();
+    expect(await node.inspectInvoice(" fibt1invoice ")).toEqual({ paymentHash: H, amountShannons: 20n * CKB, currency: "Fibt" });
+    expect(calls.map((c) => [c.method, c.params])).toEqual([["parse_invoice", { invoice: "fibt1invoice" }]]);
   });
 
-  it("sends the invoice and returns the payment hash without polling", async () => {
-    const { fn, calls } = rpcFetch(() => ({ payment_hash: successFixture.payment_hash, status: "Created" }));
-    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
-    expect(await node.pay("fibt1invoice", successFixture.payment_hash.toUpperCase().replace("0X", "0x"))).toEqual({ paymentHash: successFixture.payment_hash });
-    expect(calls.map((c) => c.method)).toEqual(["send_payment"]);
-    expect(calls[0]?.params).toEqual({ invoice: "fibt1invoice" });
+  it("parses first, then sends, and returns the provider's hash without polling", async () => {
+    const { node, calls } = payNode();
+    expect(await node.pay("fibt1invoice", H.toUpperCase().replace("0X", "0x"))).toEqual({ paymentHash: H });
+    expect(calls.map((c) => c.method)).toEqual(["parse_invoice", "send_payment"]);
+    expect(calls[1]?.params).toEqual({ invoice: "fibt1invoice" });
+  });
+
+  it("an invoice whose hash is not the provider's hash is refused before any send_payment", async () => {
+    const { node, calls } = payNode();
+    const err = await node.pay("fibt1invoice", successFixture.payment_hash).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PaymentHashMismatchError);
+    expect(sends(calls)).toBe(0);
+    await expect(node.pay("fibt1invoice", "0x1234")).rejects.toThrow(TypeError);
+    expect(sends(calls)).toBe(0);
+  });
+
+  it("a mainnet or other-currency invoice is refused before any send_payment", async () => {
+    for (const currency of ["Fibb", "Fibd", "fibt", ""]) {
+      const { node, calls } = payNode({ invoice: { ...parseFixture.invoice, currency } });
+      const err = await node.pay("fibt1invoice", H).catch((e: unknown) => e);
+      expect(err, currency).toBeInstanceOf(InvoiceRejectedError);
+      expect(sends(calls), currency).toBe(0);
+    }
+  });
+
+  it("an invoice without an amount, or a malformed parse, is refused before any send_payment", async () => {
+    const { amount: _drop, ...noAmount } = parseFixture.invoice;
+    const cases: [unknown, unknown][] = [
+      [{ invoice: noAmount }, InvoiceRejectedError],
+      [{ invoice: { ...parseFixture.invoice, amount: "0x0" } }, InvoiceRejectedError],
+      [{ invoice: { ...parseFixture.invoice, amount: "lots" } }, FiberProtocolError],
+      [{ invoice: { ...parseFixture.invoice, data: { payment_hash: "0x12" } } }, FiberProtocolError],
+      [{}, FiberProtocolError],
+    ];
+    for (const [parsed, cls] of cases) {
+      const { node, calls } = payNode(parsed);
+      const err = await node.pay("fibt1invoice", H).catch((e: unknown) => e);
+      expect(err, JSON.stringify(parsed)).toBeInstanceOf(cls as new () => Error);
+      expect(sends(calls)).toBe(0);
+    }
+  });
+
+  it("still refuses when the node's echoed hash differs after sending (second layer)", async () => {
+    const { node } = payNode(parseFixture, failedFixture.payment_hash);
+    await expect(node.pay("fibt1invoice", H)).rejects.toBeInstanceOf(PaymentHashMismatchError);
   });
 
   it("a send_payment answer without a valid hash is a protocol error", async () => {
-    const { fn } = rpcFetch(() => ({ status: "Created" }));
-    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
-    await expect(node.pay("fibt1invoice", successFixture.payment_hash)).rejects.toBeInstanceOf(FiberProtocolError);
+    const r = rpcFetch((m) => (m === "parse_invoice" ? parseFixture : { status: "Created" }));
+    const node = new RpcNode("http://127.0.0.1:8227", { fetch: r.fn, timing: FAST });
+    await expect(node.pay("fibt1invoice", H)).rejects.toBeInstanceOf(FiberProtocolError);
+  });
+
+  it("FakeNode parses its own invoices and enforces the same checks", async () => {
+    const store = new FakeFiberStore();
+    const node = new FakeNode(store, FAST);
+    const h = "0x" + "ab".repeat(32);
+    expect(await node.inspectInvoice(store.invoice(h, { amountShannons: 7n * CKB }))).toEqual({ paymentHash: h, amountShannons: 7n * CKB, currency: "Fibt" });
+    await expect(node.pay(store.invoice(h), "0x" + "cd".repeat(32))).rejects.toBeInstanceOf(PaymentHashMismatchError);
+    await expect(node.pay(store.invoice(h, { currency: "Fibb" }), h)).rejects.toBeInstanceOf(InvoiceRejectedError);
+    expect(store.calls.filter((c) => c.method === "send_payment")).toHaveLength(0);
   });
 });
 
@@ -461,8 +518,8 @@ describe("RpcNode transport", () => {
     await new RpcNode("http://127.0.0.1:8227", { fetch: fn }).start();
     expect(calls[0]?.body).toMatchObject({ jsonrpc: "2.0", method: "node_info", params: [] });
     expect(calls[0]?.headers.get("authorization")).toBeNull();
-    const t = rpcFetch(() => ({ payment_hash: successFixture.payment_hash }));
-    await new RpcNode("http://127.0.0.1:8227", { fetch: t.fn, token: "biscuit-xyz" }).pay("fibt1x", successFixture.payment_hash);
+    const t = rpcFetch(() => parseFixture);
+    await new RpcNode("http://127.0.0.1:8227", { fetch: t.fn, token: "biscuit-xyz" }).inspectInvoice("fibt1x");
     expect(t.calls[0]?.body["params"]).toEqual([{ invoice: "fibt1x" }]);
     expect(t.calls[0]?.headers.get("authorization")).toBe("Bearer biscuit-xyz");
   });
