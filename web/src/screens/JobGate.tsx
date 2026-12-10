@@ -62,7 +62,9 @@ export function JobGate({ job, browserNode, liveNode, createRpcNode = defaultRpc
           <h2 id="nokey-title" className="title">This browser can't unlock this song</h2>
           <p className="body">
             It was paid from an in-browser Fiber node, but this browser no longer has that node's key. Only the node that
-            paid can receive the key to the song. If you exported a key backup, restore it in the browser you paid from.
+            paid can receive the key to the song. Open Mucelent in the browser you paid from to unlock it there.
+            This version of Mucelent can't restore a key backup; if you exported one, keep it safe, because it
+            still controls that node and its channel funds.
           </p>
           <div className="actions">
             <button type="button" className="btn btn-primary" onClick={onNewSong}>Start a new song</button>

@@ -135,6 +135,9 @@ describe("JobGate", () => {
     browser.hasKey = false;
     render(<JobGate job={job()} browserNode={new FakeNode(browser, FAST)} liveNode={null} db={null} entries={[entry]} onNewSong={() => {}} />);
     expect(await screen.findByRole("heading", { name: "This browser can't unlock this song" })).toBeTruthy();
+    // No restore form exists in this version: the copy must not promise one.
+    expect(screen.queryByText(/restore it in/)).toBeNull();
+    expect(screen.getByText(/This version of Mucelent can't restore a key backup/)).toBeTruthy();
     expect(browser.calls).toEqual([]);
   });
 
