@@ -100,6 +100,17 @@ describe("waitPreimage", () => {
     expect(await p).toEqual({ status: "Failed", error: "InvoiceCancelled" });
   });
 
+  it("waitPreimage flags a Success whose preimage does not hash to the payment hash", async () => {
+    const store = new FakeFiberStore();
+    const node = new FakeNode(store, FAST);
+    const hash = await sha256Hex(new Uint8Array(32).fill(7));
+    await node.pay(store.invoice(hash), hash);
+    store.settle(hash, new Uint8Array(32).fill(8)); // wrong K
+    expect(await node.waitPreimage(hash)).toEqual({
+      status: "Failed", error: "the node reported a preimage that does not match the payment hash", badPreimage: true,
+    });
+  });
+
   it("resumes request after reload", async () => {
     const store = new FakeFiberStore();
     const preimage = crypto.getRandomValues(new Uint8Array(32));
@@ -593,6 +604,17 @@ describe("BrowserNode keys", () => {
     expect(dbs).not.toContain("mucelent-requests");
     const fakeKey = await new FakeNode(new FakeFiberStore()).exportKey();
     expect(fakeKey).toMatch(/^0x[0-9a-f]{128}$/);
+  });
+
+  it("hasKey reports the stored key without creating one or starting fiber-js", async () => {
+    const keyDbName = `k-${Math.random()}`;
+    const f = fakeFiber();
+    const node = new BrowserNode({ keyDbName, createFiber: () => f.fiber });
+    expect(await node.hasKey()).toBe(false);
+    expect(await node.hasKey()).toBe(false); // still none: asking did not create it
+    expect(f.starts).toHaveLength(0);
+    await node.start();
+    expect(await new BrowserNode({ keyDbName, createFiber: () => fakeFiber().fiber }).hasKey()).toBe(true);
   });
 
   it("importKey restores a backup and refuses to replace a different stored key", async () => {

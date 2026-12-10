@@ -7,7 +7,7 @@
 // is cross-origin isolated), and every blob URL is revoked when this screen goes away.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { NoCreditsError, NotFoundError, ProviderClient, type RequestView } from "../api/provider";
+import { NoCreditsError, NotFoundError, NotSettledError, ProviderClient, type RequestView } from "../api/provider";
 import { unlock } from "../crypto/unlock";
 import { sleep, type ListenerNode } from "../fiber/ListenerNode";
 import { affordable, firstIteration, jobPhase, type IterAction, type Job, type KeyState, type ProviderEntry } from "../state/flow";
@@ -17,6 +17,9 @@ import { Song } from "./Song";
 
 export const VIEW_POLL_MS = 1_500;
 const KEY_RETRY_MS = 3_000;
+/** After a 409 not_settled (key out, provider not yet marked settled), retry once after this. */
+export const NOT_SETTLED_RETRY_MS = 3_000;
+export const FINALISING_MESSAGE = "The provider is finalising your payment — try again in a few seconds.";
 
 export interface JobScreenProps {
   job: Job;
@@ -27,15 +30,31 @@ export interface JobScreenProps {
   pollMs?: number;
 }
 
-/** Object URLs for this screen; all revoked on unmount. */
-function useBlobUrls() {
+/**
+ * The screen's lifetime: an AbortSignal for every fetch, and object URLs that are all revoked on
+ * unmount. After unmount, toUrl makes no URL at all (returns null).
+ */
+function useLifetime() {
   const urls = useRef<string[]>([]);
-  useEffect(() => () => { for (const u of urls.current) URL.revokeObjectURL(u); urls.current = []; }, []);
-  return useCallback((bytes: Uint8Array, type: string) => {
+  const [controller] = useState(() => new AbortController());
+  const live = useRef<AbortController>(controller);
+  useEffect(() => {
+    // StrictMode unmounts and remounts once: give the remount a fresh, live controller.
+    if (live.current.signal.aborted) live.current = new AbortController();
+    const ac = live.current;
+    return () => {
+      ac.abort();
+      for (const u of urls.current) URL.revokeObjectURL(u);
+      urls.current = [];
+    };
+  }, []);
+  const toUrl = useCallback((bytes: Uint8Array, type: string, signal: AbortSignal): string | null => {
+    if (signal.aborted) return null;
     const u = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
     urls.current.push(u);
     return u;
   }, []);
+  return { lifetime: live, toUrl };
 }
 
 export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POLL_MS }: JobScreenProps) {
@@ -55,8 +74,9 @@ export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POL
   const [iterError, setIterError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const toUrl = useBlobUrls();
+  const { lifetime, toUrl } = useLifetime();
   const fetching = useRef(new Set<string>());
+  const iterating = useRef(false);
 
   const phase = jobPhase(view, key);
   const done = phase === "refunded" || (phase === "unlocked" && fullSrc !== null);
@@ -111,65 +131,90 @@ export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POL
   // The preview, before the key (it plays while the provider releases it).
   useEffect(() => {
     const url = it0?.previewUrl;
-    if (!url || previewSrc || fetching.current.has(url)) return;
+    const signal = lifetime.current.signal;
+    if (!url || previewSrc || fetching.current.has(url) || signal.aborted) return;
     fetching.current.add(url);
-    client.fetchBytes(url).then((b) => setPreviewSrc(toUrl(b, "audio/ogg")), () => fetching.current.delete(url));
-  }, [client, it0?.previewUrl, previewSrc, toUrl]);
+    client.fetchBytes(url, signal).then(
+      (b) => { const u = toUrl(b, "audio/ogg", signal); if (u) setPreviewSrc(u); },
+      () => fetching.current.delete(url),
+    );
+  }, [client, it0?.previewUrl, previewSrc, toUrl, lifetime]);
 
   // The full song: decrypted in memory once K is known and the blob is there.
   useEffect(() => {
     const url = it0?.blobUrl;
-    if (key.status !== "Success" || !url || fullSrc || fetching.current.has(url)) return;
+    const signal = lifetime.current.signal;
+    if (key.status !== "Success" || !url || fullSrc || fetching.current.has(url) || signal.aborted) return;
     fetching.current.add(url);
     void (async () => {
       try {
-        const plain = await unlock(key.preimage, job.paymentHash, await client.fetchBytes(url));
-        setFullSrc(toUrl(plain, "audio/ogg"));
+        const plain = await unlock(key.preimage, job.paymentHash, await client.fetchBytes(url, signal));
+        const u = toUrl(plain, "audio/ogg", signal);
+        if (!u) return;
+        setFullSrc(u);
         setUnlockError(null);
       } catch {
         fetching.current.delete(url);
-        setUnlockError("Your key arrived, but the song file didn't decrypt. Retrying…");
+        if (!signal.aborted) setUnlockError("Your key arrived, but the song file didn't decrypt. Retrying…");
       }
     })();
-  }, [client, it0?.blobUrl, key, fullSrc, job.paymentHash, toUrl, view]);
+  }, [client, it0?.blobUrl, key, fullSrc, job.paymentHash, toUrl, view, lifetime]);
 
   // Later versions are plain audio after settle; fetch each once.
   useEffect(() => {
+    const signal = lifetime.current.signal;
     for (const it of view?.iterations ?? []) {
-      if (it.n === 0 || !it.audioUrl || iterSrc[it.n] || fetching.current.has(it.audioUrl)) continue;
+      if (signal.aborted || it.n === 0 || !it.audioUrl || iterSrc[it.n] || fetching.current.has(it.audioUrl)) continue;
       const url = it.audioUrl;
       fetching.current.add(url);
-      client.fetchBytes(url).then(
-        (b) => setIterSrc((m) => ({ ...m, [it.n]: toUrl(b, "audio/ogg") })),
+      client.fetchBytes(url, signal).then(
+        (b) => { const u = toUrl(b, "audio/ogg", signal); if (u) setIterSrc((m) => ({ ...m, [it.n]: u })); },
         () => fetching.current.delete(url),
       );
     }
-  }, [client, view, iterSrc, toUrl]);
+  }, [client, view, iterSrc, toUrl, lifetime]);
 
   // Finished (unlocked, or refunded): no longer resumed on the next visit.
   useEffect(() => {
     if (done) void db?.markDone(job.requestId).catch(() => {});
   }, [done, db, job.requestId]);
 
-  const iterate = async (action: IterAction, instruction?: string) => {
-    if (busy || !view || !costs || !affordable(costs, view.creditsLeft, action, exhausted)) return;
+  const iterate = async (action: IterAction, instruction?: string, retried = false): Promise<void> => {
+    if (iterating.current || !view || !costs || !affordable(costs, view.creditsLeft, action, exhausted)) return;
+    iterating.current = true;
+    const signal = lifetime.current.signal;
     setBusy(true);
     setIterError(null);
+    let retry = false;
     try {
-      const r = await client.iterate(job.requestId, action, instruction ? { instruction } : {});
+      const r = await client.iterate(job.requestId, action, instruction ? { instruction } : {}, signal);
       setView((v) => (v ? { ...v, creditsLeft: r.creditsLeft } : v));
       setRefresh((n) => n + 1);
     } catch (e) {
+      if (signal.aborted) return;
       if (e instanceof NoCreditsError) {
         setExhausted(true);
         setIterError("You've used all the credits for this song.");
+      } else if (e instanceof NotSettledError) {
+        // The key is out (the provider called settle) but its state has not caught up yet.
+        setIterError(FINALISING_MESSAGE);
+        retry = !retried;
       } else {
         setIterError(`${name} couldn't start that version. Try again in a moment.`);
       }
     } finally {
+      iterating.current = false;
+      if (!signal.aborted) setBusy(retry);
+    }
+    if (retry) {
+      try { await sleep(NOT_SETTLED_RETRY_MS, signal); } catch { return; }
       setBusy(false);
+      await iterateRef.current(action, instruction, true);
     }
   };
+  // The delayed retry must see the latest view/costs, not the ones captured at the first click.
+  const iterateRef = useRef(iterate);
+  iterateRef.current = iterate;
 
   if (phase === "preview" || phase === "unlocked") {
     return (

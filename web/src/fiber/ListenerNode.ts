@@ -41,7 +41,7 @@ export interface InvoiceInfo { paymentHash: string; amountShannons: bigint; curr
 export const INVOICE_CURRENCY = "Fibt";
 export type PreimageResult =
   | { status: "Success"; preimage: Uint8Array }
-  | { status: "Failed"; error: string };
+  | { status: "Failed"; error: string; /** The node claimed Success but its preimage is missing or wrong: no refund happened. */ badPreimage?: true };
 
 export interface ListenerNode {
   start(): Promise<void>;
@@ -87,6 +87,11 @@ export interface ListenerNode {
    * fiberKey(32 bytes) ‖ ckbKey(32 bytes), i.e. 128 hex characters.
    */
   exportKey(): Promise<string>;
+  /**
+   * Optional: whether this node already holds its key, checked WITHOUT starting the node or
+   * creating a key (the in-browser node). Nodes without it (a BYO fnn) always have one.
+   */
+  hasKey?(): Promise<boolean>;
 }
 
 // ---- errors ------------------------------------------------------------------------------
@@ -554,10 +559,10 @@ export abstract class FiberNodeBase implements ListenerNode {
     }
     if (status !== "Success") return null; // Created, Inflight, or a status we do not know yet
     const pre = hash32(o["payment_preimage"]);
-    if (!pre) return { status: "Failed", error: "the node reported Success without a valid preimage" };
+    if (!pre) return { status: "Failed", error: "the node reported Success without a valid preimage", badPreimage: true };
     const preimage = hexToBytes(pre);
     if (bytesToHex(await sha256(preimage)) !== want) {
-      return { status: "Failed", error: "the node reported a preimage that does not match the payment hash" };
+      return { status: "Failed", error: "the node reported a preimage that does not match the payment hash", badPreimage: true };
     }
     return { status: "Success", preimage };
   }

@@ -1,15 +1,14 @@
-// Step 2: the provider's draft, editable. Redrafts are limited by the provider (3 per session).
-// One primary action: choose who renders it.
+// Step 2: the provider's draft, editable. Free drafts are limited per session by each provider
+// (service.py DRAFTS_PER_SESSION); the provider does not say how many are left, so no count is
+// shown. One primary action: choose who renders it.
 
 import { useState } from "react";
-import { getSessionId, ProviderClient, type Kind } from "../api/provider";
+import { DraftLimitError, getSessionId, ProviderClient, type Kind } from "../api/provider";
 import type { ProviderEntry } from "../state/flow";
-import { draftErrorMessage } from "./Idea";
+import { DRAFT_LIMIT_MESSAGE, draftErrorMessage } from "./Idea";
 
-export interface DraftText { lyrics: string; style: string; draftsUsed: number }
+export interface DraftText { lyrics: string; style: string }
 
-/** The provider's limit (service.py DRAFTS_PER_SESSION). */
-export const DRAFTS_PER_SESSION = 3;
 export const MAX_LYRICS = 10_000;
 export const MAX_STYLE = 500;
 
@@ -17,39 +16,46 @@ export interface DraftProps {
   idea: string;
   kind: Kind;
   draft: DraftText;
-  drafter: ProviderEntry;
-  onChange: (d: DraftText) => void;
+  /** Who wrote the current draft. */
+  draftBy: ProviderEntry;
+  /** Who would write a redraft now (skips providers out of drafts); null if nobody can. */
+  drafter: ProviderEntry | null;
+  onChange: (d: DraftText, by?: ProviderEntry) => void;
+  onLimit: (providerUrl: string) => void;
   onBack: () => void;
   onNext: () => void;
 }
 
-export function Draft({ idea, kind, draft, drafter, onChange, onBack, onNext }: DraftProps) {
+export function Draft({ idea, kind, draft, draftBy, drafter, onChange, onLimit, onBack, onNext }: DraftProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [limit, setLimit] = useState(false);
-  const left = Math.max(0, DRAFTS_PER_SESSION - draft.draftsUsed);
 
   const redraft = async () => {
-    if (busy || left === 0) return;
+    if (busy || !drafter) return;
     setBusy(true);
     setError(null);
     try {
       const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId());
-      onChange({ lyrics: d.lyrics, style: d.style, draftsUsed: draft.draftsUsed + 1 });
+      onChange({ lyrics: d.lyrics, style: d.style }, drafter);
     } catch (e) {
-      const msg = draftErrorMessage(e, drafter.info.name);
-      if (msg.startsWith("You've used all")) setLimit(true);
-      setError(msg);
+      if (e instanceof DraftLimitError) {
+        onLimit(drafter.url);
+        setError(DRAFT_LIMIT_MESSAGE);
+      } else {
+        setError(draftErrorMessage(e, drafter.info.name));
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const styleOk = draft.style.trim().length > 0;
+  const redraftLabel = busy ? "Redrafting…"
+    : drafter && drafter.url !== draftBy.url ? `Redraft with ${drafter.info.name}` : "Redraft";
 
   return (
     <section className="card screen" aria-labelledby="draft-title">
-      <p className="eyebrow">Step 2 of 5 · Draft by <span className="eyebrow-name">{drafter.info.name}</span></p>
+      <p className="eyebrow">Step 2 of 5 · Draft by <span className="eyebrow-name">{draftBy.info.name}</span></p>
       <h2 id="draft-title" className="title">{kind === "song" ? "Your lyrics and style" : "Your style"}</h2>
       <p className="body">Edit anything you like. The provider you pick next renders exactly this.</p>
       {kind === "song" && (
@@ -72,11 +78,10 @@ export function Draft({ idea, kind, draft, drafter, onChange, onBack, onNext }: 
       {error && <p className="error-text" role="alert">{error}</p>}
       <div className="actions">
         <button type="button" className="btn btn-primary" disabled={!styleOk || busy} onClick={onNext}>Choose a provider</button>
-        <button type="button" className="btn btn-secondary" disabled={busy || left === 0 || limit} onClick={() => void redraft()}>
-          {busy ? "Redrafting…" : `Redraft (${left} left)`}
-        </button>
+        <button type="button" className="btn btn-secondary" disabled={busy || !drafter} onClick={() => void redraft()}>{redraftLabel}</button>
         <button type="button" className="btn btn-ghost" onClick={onBack}>Change idea</button>
       </div>
+      <p className="help">Free drafts are limited per session.</p>
     </section>
   );
 }

@@ -100,6 +100,24 @@ for (const width of [1280, 360]) {
       await shot("12-pay-queue-full");
       await page.getByRole("button", { name: "Pick another provider" }).click();
       await shot("13-providers-queue-full");
+
+      // A song paid from the listener's own fnn, after a reload: reconnect that node.
+      await page.evaluate(() => new Promise<void>((resolve, reject) => {
+        const req = indexedDB.open("mucelent-requests", 1);
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const tx = req.result.transaction("requests", "readwrite");
+          tx.objectStore("requests").clear();
+          tx.objectStore("requests").put({
+            providerUrl: "http://127.0.0.1:9/p/alpha", requestId: "f".repeat(32), paymentHash: "0x" + "ab".repeat(32),
+            invoice: "x", createdAt: Date.now(), paidVia: "byo", byoUrl: "http://127.0.0.1:8227", done: false,
+          });
+          tx.oncomplete = () => { req.result.close(); resolve(); };
+        };
+      }));
+      await page.reload();
+      await expect(page.getByRole("heading", { name: "Reconnect your node" })).toBeVisible();
+      await shot("14-reconnect-byo");
     } finally {
       await net.stop();
     }

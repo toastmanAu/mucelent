@@ -4,7 +4,7 @@ import { RequestsDb } from "./requests";
 
 const entry = (requestId: string, createdAt: number) => ({
   providerUrl: "https://prov.example", requestId, paymentHash: "0x" + "ab".repeat(32),
-  invoice: "fibt1xyz", createdAt,
+  invoice: "fibt1xyz", createdAt, paidVia: "browser" as const, byoUrl: null,
 });
 
 let n = 0;
@@ -47,10 +47,22 @@ describe("RequestsDb", () => {
 
   it("stores only the allowed fields (never a key or preimage)", async () => {
     const db = await RequestsDb.open(name);
-    await db.save({ ...entry("a", 1), preimage: "0xdead", k: "0xbeef" } as never);
+    await db.save({ ...entry("a", 1), paidVia: "byo", byoUrl: "http://127.0.0.1:8227", token: "biscuit", preimage: "0xdead", k: "0xbeef" } as never);
     const [e] = await db.listOpen();
     expect(Object.keys(e ?? {}).sort()).toEqual(
-      ["createdAt", "done", "invoice", "paymentHash", "providerUrl", "requestId"]);
+      ["byoUrl", "createdAt", "done", "invoice", "paidVia", "paymentHash", "providerUrl", "requestId"]);
+    expect(e).toMatchObject({ paidVia: "byo", byoUrl: "http://127.0.0.1:8227" });
+    expect(JSON.stringify(e)).not.toMatch(/biscuit|dead|beef/);
+    db.close();
+  });
+
+  it("never keeps a BYO URL on a browser-paid row, and reads old rows as browser-paid", async () => {
+    const db = await RequestsDb.open(name);
+    await db.save({ ...entry("a", 1), byoUrl: "http://x" });
+    await db.save({ providerUrl: "p", requestId: "old", paymentHash: "h", invoice: "i", createdAt: 0 } as never);
+    const rows = await db.listOpen();
+    expect(rows.find((r) => r.requestId === "a")).toMatchObject({ paidVia: "browser", byoUrl: null });
+    expect(rows.find((r) => r.requestId === "old")).toMatchObject({ paidVia: "browser", byoUrl: null });
     db.close();
   });
 

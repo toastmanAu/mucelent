@@ -5,9 +5,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type Kind } from "./api/provider";
 import type { ListenerNode } from "./fiber/ListenerNode";
+import { RpcNode } from "./fiber/RpcNode";
 import { Draft, type DraftText } from "./screens/Draft";
 import { Idea } from "./screens/Idea";
-import { JobScreen } from "./screens/Job";
+import { JobGate, type CreateRpcNode } from "./screens/JobGate";
 import { Pay } from "./screens/Pay";
 import { Providers } from "./screens/Providers";
 import { Resume } from "./screens/Resume";
@@ -33,11 +34,13 @@ export interface AppProps {
   node: ListenerNode;
   fetchImpl?: typeof fetch;
   openDb?: () => Promise<RequestsDb>;
+  /** Builds a bring-your-own node (tests inject a fake); defaults to RpcNode. */
+  createRpcNode?: CreateRpcNode;
 }
 
 const defaultOpenDb = () => RequestsDb.open();
 
-export function App({ node, fetchImpl, openDb = defaultOpenDb }: AppProps) {
+export function App({ node, fetchImpl, openDb = defaultOpenDb, createRpcNode }: AppProps) {
   const [directory, setDirectory] = useState<Directory>({ status: "loading" });
   const [db, setDb] = useState<RequestsDb | null>(null);
   const [screen, setScreen] = useState<Screen | null>(null);
@@ -45,9 +48,14 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb }: AppProps) {
   const [idea, setIdea] = useState("");
   const [kind, setKind] = useState<Kind>("song");
   const [draft, setDraft] = useState<DraftText | null>(null);
+  const [draftBy, setDraftBy] = useState<ProviderEntry | null>(null);
   const [chosen, setChosen] = useState<ProviderEntry | null>(null);
   const [payNode, setPayNode] = useState<ListenerNode | null>(null);
   const [queueFull, setQueueFull] = useState<ReadonlySet<string>>(() => new Set());
+  // Providers that answered draft_limit for this browser session.
+  const [draftLimited, setDraftLimited] = useState<ReadonlySet<string>>(() => new Set());
+  // The node that paid the job on screen, in this page session (null after a reload: JobGate decides).
+  const [jobNode, setJobNode] = useState<ListenerNode | null>(null);
 
   // The provider directory.
   useEffect(() => {
@@ -77,12 +85,18 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb }: AppProps) {
   }, [openDb]);
 
   const entries = directory.status === "ok" ? directory.entries : [];
-  const drafter = useMemo(() => draftProvider(entries, kind), [entries, kind]);
+  const drafter = useMemo(() => draftProvider(entries, kind, draftLimited), [entries, kind, draftLimited]);
+  const limitDrafts = useCallback((url: string) => setDraftLimited((s) => new Set([...s, url])), []);
+  // A stable request object: Pay's prepare effect must not see a "new" request on every render.
+  const lyrics = draft?.lyrics ?? "";
+  const style = draft?.style ?? "";
+  const request = useMemo(() => ({ idea, kind, lyrics: kind === "song" ? lyrics : "", style }), [idea, kind, lyrics, style]);
 
   const newSong = useCallback(() => {
     setDraft(null);
     setChosen(null);
     setPayNode(null);
+    setJobNode(null);
     setScreen({ kind: "idea" });
   }, []);
 
@@ -93,16 +107,17 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb }: AppProps) {
         return (
           <Idea
             idea={idea} kind={kind} directory={directory} drafter={drafter}
-            onIdea={setIdea} onKind={setKind}
-            onDrafted={(d) => { setDraft(d); setScreen({ kind: "draft" }); }}
+            allLimited={drafter === null && draftProvider(entries, kind) !== null}
+            onIdea={setIdea} onKind={setKind} onLimit={limitDrafts}
+            onDrafted={(d, by) => { setDraft(d); setDraftBy(by); setScreen({ kind: "draft" }); }}
           />
         );
       case "draft":
-        if (!draft || !drafter) return null;
+        if (!draft || !draftBy) return null;
         return (
           <Draft
-            idea={idea} kind={kind} draft={draft} drafter={drafter}
-            onChange={setDraft} onBack={() => setScreen({ kind: "idea" })} onNext={() => setScreen({ kind: "providers" })}
+            idea={idea} kind={kind} draft={draft} draftBy={draftBy} drafter={drafter}
+            onChange={(d, by) => { setDraft(d); if (by) setDraftBy(by); }} onLimit={limitDrafts} onBack={() => setScreen({ kind: "idea" })} onNext={() => setScreen({ kind: "providers" })}
           />
         );
       case "providers":
@@ -125,16 +140,22 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb }: AppProps) {
         if (!chosen || !payNode || !draft) return null;
         return (
           <Pay
-            entry={chosen} node={payNode} db={db} request={{ idea, kind, lyrics: kind === "song" ? draft.lyrics : "", style: draft.style }}
-            onPaid={(job: Job) => setScreen({ kind: "job", job })}
+            entry={chosen} node={payNode} db={db} request={request}
+            paidVia={payNode === node ? "browser" : "byo"} byoUrl={payNode instanceof RpcNode ? payNode.url : null}
+            onPaid={(job: Job) => { setJobNode(payNode); setScreen({ kind: "job", job }); }}
             onQueueFull={(url) => { setQueueFull((s) => new Set([...s, url])); setScreen({ kind: "providers" }); }}
             onBack={() => setScreen({ kind: "providers" })}
           />
         );
       case "job":
-        return <JobScreen key={screen.job.requestId} job={screen.job} node={payNode ?? node} db={db} entries={entries} onNewSong={newSong} />;
+        return (
+          <JobGate
+            key={screen.job.requestId} job={screen.job} browserNode={node} liveNode={jobNode}
+            createRpcNode={createRpcNode} db={db} entries={entries} onNewSong={newSong}
+          />
+        );
       case "resume":
-        return <Resume jobs={screen.jobs} entries={entries} onOpen={(job) => setScreen({ kind: "job", job })} onNewSong={newSong} />;
+        return <Resume jobs={screen.jobs} entries={entries} onOpen={(job) => { setJobNode(null); setScreen({ kind: "job", job }); }} onNewSong={newSong} />;
     }
   };
 

@@ -4,7 +4,7 @@
 import { parseInfo, type Iteration, type Kind, type ProviderInfo, type RequestView } from "../api/provider";
 import type { InvoiceInfo, PreimageResult } from "../fiber/ListenerNode";
 import { INVOICE_CURRENCY } from "../fiber/ListenerNode";
-import type { StoredRequest } from "./requests";
+import type { PaidVia, StoredRequest } from "./requests";
 
 // ---- provider directory ------------------------------------------------------------------
 
@@ -27,8 +27,9 @@ export function parseDirectory(list: unknown): ProviderEntry[] {
 }
 
 /** Drafts go to the first online provider that supports the kind (ruling 5). */
-export function draftProvider(entries: ProviderEntry[], kind: Kind): ProviderEntry | null {
-  return entries.find((e) => e.online && e.info.kinds.includes(kind)) ?? null;
+/** Providers that answered draft_limit for this session are skipped. */
+export function draftProvider(entries: ProviderEntry[], kind: Kind, limited: ReadonlySet<string> = new Set()): ProviderEntry | null {
+  return entries.find((e) => e.online && e.info.kinds.includes(kind) && !limited.has(e.url)) ?? null;
 }
 
 export type Unavailable = "offline" | "queue_full" | "kind" | "no_fiber" | null;
@@ -45,7 +46,15 @@ export function unavailable(e: ProviderEntry, kind: Kind, queueFull: ReadonlySet
 // ---- screens -----------------------------------------------------------------------------
 
 /** A paid (or about to be paid) request the app watches. K is never part of it. */
-export interface Job { providerUrl: string; requestId: string; paymentHash: string }
+export interface Job {
+  providerUrl: string;
+  requestId: string;
+  paymentHash: string;
+  /** Only the node that paid can learn K: the in-browser node, or the listener's own fnn. */
+  paidVia: PaidVia;
+  /** That fnn's RPC URL (never its token); null for the browser node. */
+  byoUrl: string | null;
+}
 
 export type Screen =
   | { kind: "idea" }
@@ -58,7 +67,10 @@ export type Screen =
 
 /** Where the app starts: the one open request, a list of them, or a fresh idea (ruling 4). */
 export function startScreen(open: StoredRequest[]): Screen {
-  const jobs = open.map((r) => ({ providerUrl: r.providerUrl, requestId: r.requestId, paymentHash: r.paymentHash }));
+  const jobs = open.map((r): Job => ({
+    providerUrl: r.providerUrl, requestId: r.requestId, paymentHash: r.paymentHash,
+    paidVia: r.paidVia === "byo" ? "byo" : "browser", byoUrl: r.paidVia === "byo" ? r.byoUrl ?? null : null,
+  }));
   if (jobs.length === 0) return { kind: "idea" };
   if (jobs.length === 1) return { kind: "job", job: jobs[0]! };
   return { kind: "resume", jobs };
@@ -92,6 +104,7 @@ export type Phase =
   | "preview"          // preview ready, key not yet released
   | "unlocked"
   | "refunded"         // our node says the payment failed: the held payment came back
+  | "bad_key"          // our node claims Success with a missing/wrong preimage: NOT a refund
   | "cancelled";       // the provider says cancelled/expired; our node hasn't confirmed the refund yet
 
 /**
@@ -100,7 +113,7 @@ export type Phase =
  */
 export function jobPhase(view: RequestView | null, key: KeyState): Phase {
   if (key.status === "Success") return "unlocked";
-  if (key.status === "Failed") return "refunded";
+  if (key.status === "Failed") return key.badPreimage ? "bad_key" : "refunded";
   if (view === null) return "rendering";
   if (view.state === "cancelled" || view.state === "expired") return "cancelled";
   if (firstIteration(view)?.previewUrl) return "preview";

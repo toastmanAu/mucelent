@@ -132,6 +132,11 @@ export class BrowserNode extends FiberNodeBase {
     return this.loadOrCreateKey();
   }
 
+  /** Whether this browser already has a node key. Never creates one and never starts fiber-js. */
+  async hasKey(): Promise<boolean> {
+    return this.withKeyStore(async (get) => (await get()) !== undefined);
+  }
+
   /**
    * Restores a key from exportKey's backup. Call before start(). A no-op if the same key is
    * already stored; refuses to replace a different one (its channels and funds depend on it).

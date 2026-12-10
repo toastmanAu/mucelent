@@ -47,7 +47,7 @@ describe("App", () => {
   it("resumes an open request at Progress", async () => {
     const open = freshDb();
     const db = await open();
-    await db.save({ providerUrl: "https://p.example", requestId: "r1", paymentHash: "0x" + "ab".repeat(32), invoice: "inv", createdAt: 1 });
+    await db.save({ providerUrl: "https://p.example", requestId: "r1", paymentHash: "0x" + "ab".repeat(32), invoice: "inv", createdAt: 1, paidVia: "browser", byoUrl: null });
     db.close();
     const fetchImpl = vi.fn(async (url: string) =>
       url === "/api/providers" ? new Response("[]") : new Response(JSON.stringify({ reason: "x" }), { status: 500 })) as unknown as typeof fetch;

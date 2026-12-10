@@ -10,24 +10,30 @@ export interface IdeaProps {
   idea: string;
   kind: Kind;
   directory: Directory;
-  /** First online provider that supports `kind`; null if none. */
+  /** First online provider that supports `kind` and still has drafts this session; null if none. */
   drafter: ProviderEntry | null;
+  /** True when providers for `kind` are online but all have hit this session's draft limit. */
+  allLimited: boolean;
   onIdea: (v: string) => void;
   onKind: (k: Kind) => void;
-  onDrafted: (d: DraftText) => void;
+  onDrafted: (d: DraftText, by: ProviderEntry) => void;
+  /** The provider answered draft_limit: skip it for the rest of the session. */
+  onLimit: (providerUrl: string) => void;
 }
 
 export const MAX_IDEA = 2000;
+export const DRAFT_LIMIT_MESSAGE =
+  "Free drafts are limited to 3 per session with each provider — choose another provider or continue with these lyrics.";
 
 /** One sentence for a failed draft. Never echoes provider text. */
 export function draftErrorMessage(e: unknown, name: string): string {
-  if (e instanceof DraftLimitError) return `You've used all your drafts with ${name} for this session.`;
+  if (e instanceof DraftLimitError) return DRAFT_LIMIT_MESSAGE;
   if (e instanceof ProviderError && e.reason === "draft_timeout") return `${name} took too long to write the draft. Try again.`;
   if (e instanceof ProviderError && e.reason === "unsupported_kind") return `${name} doesn't make that kind of track.`;
   return `${name} couldn't write a draft right now. Try again in a moment.`;
 }
 
-export function Idea({ idea, kind, directory, drafter, onIdea, onKind, onDrafted }: IdeaProps) {
+export function Idea({ idea, kind, directory, drafter, allLimited, onIdea, onKind, onDrafted, onLimit }: IdeaProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inflight = useRef<AbortController | null>(null);
@@ -41,15 +47,21 @@ export function Idea({ idea, kind, directory, drafter, onIdea, onKind, onDrafted
     inflight.current = ac;
     try {
       const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId(), ac.signal);
-      onDrafted({ lyrics: d.lyrics, style: d.style, draftsUsed: 1 });
+      onDrafted({ lyrics: d.lyrics, style: d.style }, drafter);
     } catch (e) {
-      if (!ac.signal.aborted) setError(draftErrorMessage(e, drafter.info.name));
+      if (ac.signal.aborted) return;
+      if (e instanceof DraftLimitError) {
+        onLimit(drafter.url); // the next provider (if any) drafts instead
+        setError(`Free drafts are limited to 3 per session with each provider, and ${drafter.info.name} has none left.`);
+      } else {
+        setError(draftErrorMessage(e, drafter.info.name));
+      }
     } finally {
       if (!ac.signal.aborted) setBusy(false);
     }
   };
 
-  const none = directory.status !== "loading" && drafter === null;
+  const none = directory.status !== "loading" && drafter === null && !allLimited;
 
   return (
     <form className="card screen" onSubmit={(e) => void submit(e)} aria-labelledby="idea-title">
@@ -78,6 +90,7 @@ export function Idea({ idea, kind, directory, drafter, onIdea, onKind, onDrafted
           <p className="body">No provider is online for {kind === "song" ? "songs" : "instrumentals"} right now. Try again in a minute.</p>
         </div>
       )}
+      {allLimited && drafter === null && <p className="body warn" role="status">Free drafts are limited to 3 per session with each provider, and this session has used them all. Try again later.</p>}
       {drafter && <p className="help">The draft is written by <span className="name">{drafter.info.name}</span>. Drafts are free.</p>}
       {error && <p className="error-text" role="alert">{error}</p>}
       <div className="actions">

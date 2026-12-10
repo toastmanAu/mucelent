@@ -2,23 +2,27 @@
 //   on arrival: 1. createRequest  2. inspectInvoice with OUR node, refuse any amount mismatch
 //   on "Pay":   3. RequestsDb.save (before paying, so a reload resumes)  4. openChannel (reconnects
 //               the peer after a reload)  5. pay(invoice, payment_hash)  6. on to Progress.
+// A failure that provably happened before anything was sent closes the saved row (markDone), so
+// it is never resumed; "Try again" then gets a fresh invoice. An ambiguous pay error keeps the
+// row open and goes on to Progress, because the payment may be in flight.
 
 import { useEffect, useRef, useState } from "react";
 import {
   BrokerUnavailableError, FiberUnavailableError as ProviderFiberUnavailable, ProviderClient, QueueFullError,
   TooManyOpenError, UnsupportedKindError, type CreateRequestInput, type CreatedRequest,
 } from "../api/provider";
-import {
-  InvoiceRejectedError, PaymentHashMismatchError, type ListenerNode,
-} from "../fiber/ListenerNode";
+import { InvoiceRejectedError, PaymentHashMismatchError, type ListenerNode } from "../fiber/ListenerNode";
 import { checkInvoice, type Job, type ProviderEntry } from "../state/flow";
-import type { RequestsDb } from "../state/requests";
+import type { PaidVia, RequestsDb } from "../state/requests";
 import { providerPeer, openErrorMessage } from "./walletMachine";
 import { formatCkb, Spinner } from "./WalletParts";
 
 export interface PayProps {
   entry: ProviderEntry;
   node: ListenerNode;
+  /** Which node `node` is, and the BYO URL (never a token), stored with the request for resume. */
+  paidVia: PaidVia;
+  byoUrl: string | null;
   db: RequestsDb | null;
   request: CreateRequestInput;
   onPaid: (job: Job) => void;
@@ -34,8 +38,7 @@ type PayState =
   | { kind: "preparing" }
   | { kind: "ready"; created: CreatedRequest; amount: bigint }
   | { kind: "refused"; message: string; queueFull: boolean }
-  | { kind: "paying"; created: CreatedRequest; amount: bigint; step: string }
-  | { kind: "pay_failed"; created: CreatedRequest; amount: bigint; message: string };
+  | { kind: "paying"; created: CreatedRequest; amount: bigint; step: string };
 
 function createErrorMessage(e: unknown, name: string): Prepared {
   if (e instanceof QueueFullError) return { ok: false, queueFull: true, message: `${name}'s queue is full right now. Pick another provider.` };
@@ -63,11 +66,15 @@ async function prepare(entry: ProviderEntry, node: ListenerNode, request: Create
   }
 }
 
-export function Pay({ entry, node, db, request, onPaid, onQueueFull, onBack }: PayProps) {
+export function Pay({ entry, node, paidVia, byoUrl, db, request, onPaid, onQueueFull, onBack }: PayProps) {
   const [state, setState] = useState<PayState>({ kind: "preparing" });
   const [attempt, setAttempt] = useState(0);
   // One createRequest per attempt, even when StrictMode runs the effect twice.
   const prepared = useRef<{ attempt: number; promise: Promise<Prepared> } | null>(null);
+  // One pay sequence at a time: a double click or a re-render can never start a second one.
+  const paying = useRef(false);
+  // The row saved for this attempt that has not (provably) been sent yet.
+  const unsent = useRef<string | null>(null);
   const lifetime = useRef<AbortController | null>(null);
   const name = entry.info.name;
 
@@ -81,49 +88,72 @@ export function Pay({ entry, node, db, request, onPaid, onQueueFull, onBack }: P
     if (prepared.current?.attempt !== attempt) prepared.current = { attempt, promise: prepare(entry, node, request) };
     void prepared.current.promise.then((p) => {
       if (!live) return;
-      setState(p.ok ? { kind: "ready", created: p.created, amount: p.amount } : { kind: "refused", message: p.message, queueFull: p.queueFull });
+      // Only the preparing state may become ready/refused: never resurrect the button mid-payment.
+      setState((s) => (s.kind !== "preparing" ? s
+        : p.ok ? { kind: "ready", created: p.created, amount: p.amount } : { kind: "refused", message: p.message, queueFull: p.queueFull }));
     });
     return () => { live = false; };
   }, [attempt, entry, node, request]);
 
-  const pay = async () => {
-    if (state.kind !== "ready" && state.kind !== "pay_failed") return;
-    const { created, amount } = state;
-    const signal = lifetime.current?.signal;
-    const peer = providerPeer(entry.info);
-    const at = (step: string) => { if (!signal?.aborted) setState({ kind: "paying", created, amount, step }); };
-    const failed = (message: string) => { if (!signal?.aborted) setState({ kind: "pay_failed", created, amount, message }); };
-    if (!peer) return failed(`${name} can't take Fiber payments right now.`);
-    try {
-      at("Saving your request");
-      if (!db) throw new Error("storage");
-      await db.save({
-        providerUrl: entry.url, requestId: created.id, paymentHash: created.paymentHash,
-        invoice: created.invoiceAddress, createdAt: Date.now(),
-      });
-    } catch {
-      return failed("Couldn't save the request in this browser, so a reload couldn't find it. Not paying.");
-    }
-    try {
-      at(`Connecting to ${name}`);
-      await node.openChannel(peer.pubkey, peer.wsAddr, undefined, signal, amount);
-    } catch (e) {
-      if (signal?.aborted) return;
-      return failed(openErrorMessage(e, name));
-    }
-    try {
-      at("Sending your payment");
-      await node.pay(created.invoiceAddress, created.paymentHash);
-    } catch (e) {
-      if (signal?.aborted) return;
-      if (e instanceof PaymentHashMismatchError && !e.sent) return failed("The invoice doesn't match this request. Not paying.");
-      if (e instanceof InvoiceRejectedError) return failed("This invoice isn't one Mucelent pays. Not paying.");
-      // The payment may be on its way: watch it rather than offer a second payment.
-    }
-    if (!signal?.aborted) onPaid({ providerUrl: entry.url, requestId: created.id, paymentHash: created.paymentHash });
+  /** Closes the row of a payment that provably was never sent. */
+  const closeUnsent = async () => {
+    const id = unsent.current;
+    unsent.current = null;
+    if (id !== null) await db?.markDone(id).catch(() => {});
   };
 
-  const amountText = state.kind === "ready" || state.kind === "paying" || state.kind === "pay_failed" ? formatCkb(state.amount) : null;
+  const pay = async () => {
+    if (paying.current || state.kind !== "ready") return;
+    paying.current = true;
+    const { created, amount } = state;
+    const signal = lifetime.current?.signal;
+    const at = (step: string) => { if (!signal?.aborted) setState({ kind: "paying", created, amount, step }); };
+    const refuse = async (message: string) => {
+      await closeUnsent();
+      if (!signal?.aborted) setState({ kind: "refused", message, queueFull: false });
+    };
+    try {
+      const peer = providerPeer(entry.info);
+      if (!peer) return await refuse(`${name} can't take Fiber payments right now.`);
+      at("Saving your request");
+      try {
+        if (!db) throw new Error("storage");
+        await db.save({
+          providerUrl: entry.url, requestId: created.id, paymentHash: created.paymentHash,
+          invoice: created.invoiceAddress, createdAt: Date.now(), paidVia, byoUrl: paidVia === "byo" ? byoUrl : null,
+        });
+        unsent.current = created.id;
+      } catch {
+        return await refuse("Couldn't save the request in this browser, so a reload couldn't find it. Not paying.");
+      }
+      try {
+        at(`Connecting to ${name}`);
+        await node.openChannel(peer.pubkey, peer.wsAddr, undefined, signal, amount);
+      } catch (e) {
+        return await refuse(signal?.aborted ? "Stopped before paying." : openErrorMessage(e, name));
+      }
+      try {
+        at("Sending your payment");
+        await node.pay(created.invoiceAddress, created.paymentHash);
+      } catch (e) {
+        if (e instanceof PaymentHashMismatchError && !e.sent) return await refuse("The invoice doesn't match this request. Not paying.");
+        if (e instanceof InvoiceRejectedError) return await refuse("This invoice isn't one Mucelent pays. Not paying.");
+        // Anything else: the payment may be on its way. Watch it rather than offer a second payment.
+      }
+      unsent.current = null;
+      if (!signal?.aborted) onPaid({ providerUrl: entry.url, requestId: created.id, paymentHash: created.paymentHash, paidVia, byoUrl: paidVia === "byo" ? byoUrl : null });
+    } finally {
+      paying.current = false;
+    }
+  };
+
+  const back = () => {
+    if (paying.current) return;
+    void closeUnsent();
+    onBack();
+  };
+
+  const amountText = state.kind === "ready" || state.kind === "paying" ? formatCkb(state.amount) : null;
 
   return (
     <section className="card screen pay" aria-labelledby="pay-title">
@@ -139,7 +169,7 @@ export function Pay({ entry, node, db, request, onPaid, onQueueFull, onBack }: P
               : (
                 <>
                   <button type="button" className="btn btn-primary" onClick={() => { setState({ kind: "preparing" }); setAttempt((a) => a + 1); }}>Try again</button>
-                  <button type="button" className="btn btn-ghost" onClick={onBack}>Pick another provider</button>
+                  <button type="button" className="btn btn-ghost" onClick={back}>Pick another provider</button>
                 </>
               )}
           </div>
@@ -155,13 +185,12 @@ export function Pay({ entry, node, db, request, onPaid, onQueueFull, onBack }: P
             <p className="held-title">Your payment is held until your song is ready</p>
             <p className="help">If the render fails, the payment returns to your channel. The key to your song is released only when {name} takes the payment.</p>
           </div>
-          {state.kind === "pay_failed" && <p className="error-text" role="alert">{state.message}</p>}
           {state.kind === "paying"
             ? <p className="body status"><Spinner />{state.step}…</p>
             : (
               <div className="actions">
                 <button type="button" className="btn btn-primary btn-lg" onClick={() => void pay()}>{`Pay ${amountText}`}</button>
-                <button type="button" className="btn btn-ghost" onClick={onBack}>Back</button>
+                <button type="button" className="btn btn-ghost" onClick={back}>Back</button>
               </div>
             )}
         </>

@@ -35,6 +35,8 @@ export class FakeFiberStore {
   /** Multiaddr -> pubkey of nodes that connect_peer can reach. */
   readonly reachable = new Map<string, string>();
   readonly calls: FakeCall[] = [];
+  /** What hasKey() reports (an in-browser node that never created its key says false). */
+  hasKey = true;
   /** Make the next N calls fail as if the node were unreachable. */
   failNext = 0;
   /** Same format as BrowserNode.exportKey: fiberKey(32) ‖ ckbKey(32), hex. */
@@ -91,6 +93,10 @@ export class FakeNode extends FiberNodeBase {
 
   async exportKey(): Promise<string> {
     return this.store.key;
+  }
+
+  async hasKey(): Promise<boolean> {
+    return this.store.hasKey;
   }
 
   protected async fetchCapacity(): Promise<bigint> {

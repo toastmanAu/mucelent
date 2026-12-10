@@ -118,6 +118,7 @@ class FakeProvider {
   readonly files = new Map<string, Uint8Array>();
   queueFull = false;
   readonly pendingSettle = new Map<string, () => Promise<void>>();
+  readonly pendingFinalize = new Map<string, () => void>();
   readonly costs: Record<Action, number>;
   readonly allowance: number;
   readonly pubkey: string;
@@ -158,18 +159,24 @@ class FakeProvider {
     };
   }
 
-  /** The hold invoice reports Received: start rendering (the real loop does this within a tick). */
+  /**
+   * The hold invoice reports Received: paid_held (no job yet, so no queue position), then on the
+   * next loop tick the job is submitted and the request is rendering.
+   */
   received(r: Req): void {
     if (r.state !== "invoiced") return;
     r.state = "paid_held";
-    r.state = "rendering";
-    r.queuePosition = 2;
-    r.etaS = 240;
+    setTimeout(() => {
+      if (r.state !== "paid_held") return;
+      r.state = "rendering";
+      r.queuePosition = 2;
+      r.etaS = 240;
+    }, this.net.tickMs);
   }
 
   /** The render finished: attach preview + blob, then settle (only if the blob decrypts with K). */
   async complete(r: Req, settleAfterMs: number | "manual"): Promise<void> {
-    if (r.state !== "rendering") throw new Error(`cannot complete a request in state ${r.state}`);
+    if (r.state !== "rendering" && r.state !== "paid_held") throw new Error(`cannot complete a request in state ${r.state}`);
     const preview = `${r.id}-0-preview.ogg`;
     const blob = `${r.id}-0.muc`;
     this.files.set(preview, tone(2, 440));
@@ -180,10 +187,14 @@ class FakeProvider {
     r.state = "ready";
     r.queuePosition = null;
     r.etaS = null;
+    // Same order as service.py _on_ready: rpc.settle first (the payer's node sees the preimage at
+    // once), the transition to "settled" after. In between, iterations answer 409 not_settled.
     const settle = async () => {
       if (!(await decryptsWith(r.k, this.files.get(blob)!))) return; // never settle a bad blob
-      r.state = "settled";
       this.net.payments.set(r.paymentHash, { status: "Success", preimage: "0x" + hex(r.k) });
+      const transition = () => { if (r.state === "ready") r.state = "settled"; };
+      if (this.net.settleLagMs === "manual") this.pendingFinalize.set(r.id, transition);
+      else setTimeout(transition, this.net.settleLagMs);
     };
     if (settleAfterMs === "manual") this.pendingSettle.set(r.id, settle);
     else if (settleAfterMs <= 0) await settle();
@@ -304,6 +315,10 @@ class FakeProvider {
 export class FakeNetwork {
   url = "";
   iterationMs = 400;
+  /** The payment loop's tick: paid_held -> rendering. */
+  tickMs = 300;
+  /** Time between rpc.settle and the "settled" transition ("manual": wait for finalize()). */
+  settleLagMs: number | "manual" = 800;
   readonly providers = new Map<string, FakeProvider>();
   readonly invoices = new Map<string, Invoice>();
   readonly payments = new Map<string, Payment>();
@@ -350,6 +365,15 @@ export class FakeNetwork {
     if (!fn) throw new Error(`nothing to settle for ${r.id}`);
     p.pendingSettle.delete(r.id);
     await fn();
+  }
+  /** The provider's state catches up with its settle: iterations are accepted from now on. */
+  finalize(providerId: string): void {
+    const p = this.provider(providerId);
+    const r = this.latest(providerId);
+    const fn = p.pendingFinalize.get(r.id);
+    if (!fn) throw new Error(`nothing to finalize for ${r.id}`);
+    p.pendingFinalize.delete(r.id);
+    fn();
   }
   fail(providerId: string): void {
     this.provider(providerId).fail(this.latest(providerId));

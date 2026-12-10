@@ -69,6 +69,20 @@ test("iteration spends credits", async ({ page, net }) => {
   await expect(page.getByTestId("iteration-1-audio")).toHaveAttribute("src", /^blob:/);
 });
 
+test("new version right after unlock waits for the provider to finish settling", async ({ page, net }) => {
+  net.settleLagMs = "manual"; // key released, state not yet "settled": iterations get 409 not_settled
+  await open(page, net);
+  await toPay(page);
+  await payAndWaitForRender(page);
+  await net.complete("alpha", 0);
+  await expectUnlocked(page);
+  await page.getByRole("button", { name: /^New version/ }).click();
+  await expect(page.getByText("The provider is finalising your payment — try again in a few seconds.")).toBeVisible();
+  net.finalize("alpha");
+  // Retried once by itself after 3 s.
+  await expect(page.getByText("7 credits left")).toBeVisible();
+});
+
 test("reload during render", async ({ page, net }) => {
   await open(page, net);
   await toPay(page);

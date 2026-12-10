@@ -24,6 +24,17 @@ export function Progress({ name, phase, view, viewLost, onNewSong, onDismiss }: 
       </section>
     );
   }
+  if (phase === "bad_key") {
+    return (
+      <section className="card screen" aria-labelledby="progress-title">
+        <p className="eyebrow">Your song · <span className="eyebrow-name">{name}</span></p>
+        <h2 id="progress-title" className="title">The provider's key didn't match your payment</h2>
+        <p className="body error-text" role="alert">The provider's key didn't match your payment — contact the provider.</p>
+        <p className="help">Your node reported the payment as complete, but with a key that can't be checked against it, so the song can't be unlocked here.</p>
+        <div className="actions"><button type="button" className="btn btn-ghost" onClick={onNewSong}>Start a new song</button></div>
+      </section>
+    );
+  }
   if (phase === "cancelled") {
     return (
       <section className="card screen" aria-labelledby="progress-title">

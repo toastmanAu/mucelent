@@ -1,0 +1,194 @@
+import "fake-indexeddb/auto";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FakeFiberStore, FakeNode } from "../fiber/FakeNode";
+import type { NodeTiming } from "../fiber/ListenerNode";
+import { parseDirectory, type Job, type ProviderEntry } from "../state/flow";
+import { RequestsDb } from "../state/requests";
+import { JobScreen } from "./Job";
+import { JobGate } from "./JobGate";
+import { Draft } from "./Draft";
+import { Idea } from "./Idea";
+import { Pay } from "./Pay";
+
+const FAST: Partial<NodeTiming> = { pollMs: 2, maxBackoffMs: 10, channelReadyTimeoutMs: 2_000, peerConnectTimeoutMs: 500 };
+const H = "0x" + "ab".repeat(32);
+const PEER = "02" + "11".repeat(32);
+const WS = "/ip4/127.0.0.1/tcp/8230/ws/p2p/QmFakePeerAxphaxzzzzzzzzzzzzzzzzzzzzzzzzzz";
+const BASE = "https://p.example";
+
+const entry: ProviderEntry = parseDirectory([{
+  id: "a", name: "Night Owl Studio", price_shannons: 2e9, allowance: 10, costs: { song: 3, instrumental: 2, lyrics: 1 },
+  kinds: ["song"], fnn_pubkey: PEER, fnn_ws_addr: WS, queue_eta_s: 60, url: BASE, online: true,
+}])[0]!;
+const request = { idea: "an idea", kind: "song" as const, lyrics: "la la", style: "pop" };
+
+let dbN = 0;
+const openDb = () => RequestsDb.open(`flow-screens-${dbN++}`);
+const deferred = <T,>() => {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+};
+const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
+
+/** A provider that answers POST /requests with an invoice the fake node can decode. */
+function stubProvider(store: FakeFiberStore) {
+  const calls: string[] = [];
+  const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push(`${init?.method ?? "GET"} ${url}`);
+    if (url === `${BASE}/requests` && init?.method === "POST") {
+      return json({ id: "r1", invoice_address: store.invoice(H), payment_hash: H, amount_shannons: 2e9 });
+    }
+    return json({ reason: "not_found" }, 404);
+  });
+  vi.stubGlobal("fetch", fetchFn);
+  return calls;
+}
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe("Pay", () => {
+  it("closes the saved row when openChannel fails before anything is sent", async () => {
+    const store = new FakeFiberStore({ balanceShannons: 0n }); // openChannel: InsufficientFundsError
+    stubProvider(store);
+    const db = await openDb();
+    const save = vi.spyOn(db, "save");
+    render(<Pay entry={entry} node={new FakeNode(store, FAST)} paidVia="browser" byoUrl={null} db={db} request={request}
+      onPaid={() => {}} onQueueFull={() => {}} onBack={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Pay 20 CKB" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(save).toHaveBeenCalledTimes(1); // the row did exist…
+    expect(await db.listOpen()).toEqual([]); // …and is closed, so a reload never resumes it
+    expect(store.calls.some((c) => c.method === "send_payment")).toBe(false);
+    db.close();
+  });
+
+  it("Back after a pre-send refusal leaves no open row", async () => {
+    const store = new FakeFiberStore({ balanceShannons: 0n });
+    stubProvider(store);
+    const db = await openDb();
+    const onBack = vi.fn();
+    render(<Pay entry={entry} node={new FakeNode(store, FAST)} paidVia="browser" byoUrl={null} db={db} request={request}
+      onPaid={() => {}} onQueueFull={() => {}} onBack={onBack} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Pay 20 CKB" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pick another provider" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(await db.listOpen()).toEqual([]);
+    db.close();
+  });
+
+  it("a re-render while paying never brings the Pay button back, and pays once", async () => {
+    const store = new FakeFiberStore({ balanceShannons: 10_000n * 100_000_000n });
+    store.reachable.set(WS, PEER);
+    stubProvider(store);
+    const node = new FakeNode(store, FAST);
+    const gate = deferred<void>();
+    const open = node.openChannel.bind(node);
+    node.openChannel = async (...a) => { await gate.promise; return open(...a); };
+    const db = await openDb();
+    const onPaid = vi.fn();
+    const props = { entry, node, paidVia: "byo" as const, byoUrl: "http://127.0.0.1:8227", db, onPaid, onQueueFull: () => {}, onBack: () => {} };
+    const { rerender } = render(<Pay {...props} request={{ ...request }} />);
+    const button = await screen.findByRole("button", { name: "Pay 20 CKB" });
+    fireEvent.click(button);
+    fireEvent.click(button); // a double click on the same element
+    expect(await screen.findByText(/Connecting to Night Owl Studio/)).toBeTruthy();
+    rerender(<Pay {...props} request={{ ...request }} />); // a parent re-render with a new literal
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(screen.queryByRole("button", { name: "Pay 20 CKB" })).toBeNull();
+    gate.resolve();
+    await waitFor(() => expect(onPaid).toHaveBeenCalledTimes(1));
+    expect(store.calls.filter((c) => c.method === "send_payment")).toHaveLength(1);
+    expect(onPaid.mock.calls[0]![0]).toMatchObject({ paidVia: "byo", byoUrl: "http://127.0.0.1:8227" });
+    expect((await db.listOpen())[0]).toMatchObject({ requestId: "r1", paidVia: "byo", byoUrl: "http://127.0.0.1:8227" });
+    db.close();
+  });
+});
+
+const job = (extra: Partial<Job> = {}): Job => ({ providerUrl: BASE, requestId: "r1", paymentHash: H, paidVia: "browser", byoUrl: null, ...extra });
+
+describe("JobGate", () => {
+  beforeEach(() => { vi.stubGlobal("fetch", vi.fn(async () => json({ reason: "not_found" }, 404))); });
+
+  it("a BYO-paid song asks to reconnect that node and never touches the browser node", async () => {
+    const browser = new FakeFiberStore();
+    const byoStore = new FakeFiberStore();
+    const created: { url: string; token?: string }[] = [];
+    const createRpcNode = (url: string, token?: string) => { created.push({ url, token }); return new FakeNode(byoStore, FAST); };
+    render(<JobGate job={job({ paidVia: "byo", byoUrl: "http://127.0.0.1:8227" })} browserNode={new FakeNode(browser, FAST)}
+      liveNode={null} createRpcNode={createRpcNode} db={null} entries={[entry]} onNewSong={() => {}} />);
+    expect(screen.getByText("This song was paid from your own Fiber node. Reconnect it to unlock.")).toBeTruthy();
+    expect((screen.getByLabelText("Node RPC URL") as HTMLInputElement).value).toBe("http://127.0.0.1:8227");
+    fireEvent.change(screen.getByLabelText("Token (optional, not saved)"), { target: { value: "biscuit" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(byoStore.calls.some((c) => c.method === "get_payment")).toBe(true));
+    expect(created).toEqual([{ url: "http://127.0.0.1:8227", token: "biscuit" }]);
+    expect(browser.calls).toEqual([]);
+  });
+
+  it("a browser-paid song with no stored key explains, and never starts the browser node", async () => {
+    const browser = new FakeFiberStore();
+    browser.hasKey = false;
+    render(<JobGate job={job()} browserNode={new FakeNode(browser, FAST)} liveNode={null} db={null} entries={[entry]} onNewSong={() => {}} />);
+    expect(await screen.findByRole("heading", { name: "This browser can't unlock this song" })).toBeTruthy();
+    expect(browser.calls).toEqual([]);
+  });
+
+  it("a browser-paid song with its key watches the browser node", async () => {
+    const browser = new FakeFiberStore();
+    render(<JobGate job={job()} browserNode={new FakeNode(browser, FAST)} liveNode={null} db={null} entries={[entry]} onNewSong={() => {}} />);
+    await waitFor(() => expect(browser.calls.some((c) => c.method === "get_payment")).toBe(true));
+  });
+});
+
+describe("JobScreen media", () => {
+  it("aborts an in-flight media fetch on unmount and never makes a URL for it", async () => {
+    const createObjectURL = vi.fn(() => "blob:x");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL }));
+    const file = deferred<Response>();
+    let fileSignal: AbortSignal | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/requests/r1")) {
+        return json({ state: "ready", credits_left: 10, queue_position: null, eta_s: null, iterations: [{
+          n: 0, kind: "song", lyrics: "", style: "pop", preview_url: "/files/" + "a".repeat(32) + "-0-preview.ogg",
+          blob_url: null, audio_url: null, pending: true, failed: false }] });
+      }
+      fileSignal = init?.signal ?? undefined;
+      return file.promise;
+    }));
+    const { unmount } = render(<JobScreen job={job()} node={new FakeNode(new FakeFiberStore(), FAST)} db={null} entries={[entry]} onNewSong={() => {}} />);
+    await waitFor(() => expect(fileSignal).toBeDefined());
+    unmount();
+    expect(fileSignal!.aborted).toBe(true);
+    file.resolve(new Response(new Uint8Array([1, 2, 3])));
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+});
+
+describe("draft limit", () => {
+  it("a draft_limit answer (by type, not message) skips that provider and says why", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ reason: "draft_limit" }, 429)));
+    const onLimit = vi.fn();
+    render(<Draft idea="x" kind="song" draft={{ lyrics: "l", style: "s" }} draftBy={entry} drafter={entry}
+      onChange={() => {}} onLimit={onLimit} onBack={() => {}} onNext={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Redraft" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Free drafts are limited to 3 per session with each provider — choose another provider or continue with these lyrics.");
+    expect(onLimit).toHaveBeenCalledWith(BASE);
+    // No per-song count is claimed; the provider doesn't report one.
+    expect(screen.queryByText(/left\)/)).toBeNull();
+  });
+
+  it("Idea disables writing a draft once every provider for the kind is out of drafts", () => {
+    render(<Idea idea="x" kind="song" directory={{ status: "ok", entries: [entry] }} drafter={null} allLimited
+      onIdea={() => {}} onKind={() => {}} onDrafted={() => {}} onLimit={() => {}} />);
+    expect((screen.getByRole("button", { name: "Write the draft" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/limited to 3 per session/)).toBeTruthy();
+    expect(screen.queryByText(/No provider is online/)).toBeNull();
+  });
+});

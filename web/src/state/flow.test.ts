@@ -33,6 +33,8 @@ describe("draftProvider", () => {
     expect(draftProvider(entries, "instrumental")?.info.id).toBe("inst");
     expect(draftProvider(entries, "song")?.info.id).toBe("song");
     expect(draftProvider([], "song")).toBeNull();
+    // A provider that said draft_limit is skipped for the rest of the session.
+    expect(draftProvider(entries, "song", new Set(["https://song.example"]))).toBeNull();
   });
 });
 
@@ -50,16 +52,18 @@ describe("unavailable", () => {
 });
 
 describe("startScreen", () => {
-  const row = (id: string) => ({ providerUrl: "https://p", requestId: id, paymentHash: H, invoice: "inv", createdAt: 1, done: false });
+  const row = (id: string) => ({ providerUrl: "https://p", requestId: id, paymentHash: H, invoice: "inv", createdAt: 1, done: false, paidVia: "browser" as const, byoUrl: null });
   it("starts fresh, resumes one, or lists several", () => {
     expect(startScreen([])).toEqual({ kind: "idea" });
-    expect(startScreen([row("a")])).toEqual({ kind: "job", job: { providerUrl: "https://p", requestId: "a", paymentHash: H } });
+    expect(startScreen([row("a")])).toEqual({ kind: "job", job: { providerUrl: "https://p", requestId: "a", paymentHash: H, paidVia: "browser", byoUrl: null } });
+    const byo = startScreen([{ ...row("b"), paidVia: "byo", byoUrl: "http://127.0.0.1:8227" }]);
+    expect(byo.kind === "job" && byo.job).toMatchObject({ paidVia: "byo", byoUrl: "http://127.0.0.1:8227" });
     const s = startScreen([row("a"), row("b")]);
     expect(s.kind === "resume" && s.jobs.map((j) => j.requestId)).toEqual(["a", "b"]);
   });
   it("never carries the invoice or anything else into a job", () => {
     const s = startScreen([{ ...row("a"), preimage: "0xsecret" } as never]);
-    expect(s.kind === "job" && Object.keys(s.job).sort()).toEqual(["paymentHash", "providerUrl", "requestId"]);
+    expect(s.kind === "job" && Object.keys(s.job).sort()).toEqual(["byoUrl", "paidVia", "paymentHash", "providerUrl", "requestId"]);
   });
 });
 
@@ -85,6 +89,8 @@ describe("jobPhase", () => {
   it("trusts the node for unlock and refund, whatever the provider says", () => {
     expect(jobPhase(view("rendering"), { status: "Success", preimage: new Uint8Array(32) })).toBe("unlocked");
     expect(jobPhase(view("settled"), { status: "Failed", error: "x" })).toBe("refunded");
+    // A wrong or missing preimage is not a refund and must never be reported as one.
+    expect(jobPhase(view("settled"), { status: "Failed", error: "x", badPreimage: true })).toBe("bad_key");
     // A provider claiming cancelled is not a refund until the node says so.
     expect(jobPhase(view("cancelled"), waiting)).toBe("cancelled");
     expect(jobPhase(view("expired"), waiting)).toBe("cancelled");
