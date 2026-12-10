@@ -78,6 +78,8 @@ interface ByoPanelProps {
   url: string;
   token: string;
   busy: boolean;
+  /** A step that must finish on the current node is running: no switching now. */
+  locked: boolean;
   error: string | null;
   onToggle: (on: boolean) => void;
   onUrl: (v: string) => void;
@@ -94,12 +96,13 @@ export function ByoPanel(p: ByoPanelProps) {
         </span>
         <label className="switch">
           <input
-            type="checkbox" role="switch" checked={p.enabled} aria-checked={p.enabled}
+            type="checkbox" role="switch" checked={p.enabled} aria-checked={p.enabled} disabled={p.locked}
             onChange={(e) => p.onToggle(e.target.checked)}
           />
           <span>Use my own node</span>
         </label>
       </div>
+      {p.locked && <p className="help">Wait for the current step to finish before switching nodes.</p>}
       {p.enabled && (
         <form className="byo-form" onSubmit={(e) => { e.preventDefault(); p.onConnect(); }}>
           <div className="field">
@@ -119,7 +122,7 @@ export function ByoPanel(p: ByoPanelProps) {
           <p className="help">Only use a node you run yourself: its RPC can spend its channel funds.</p>
           {p.error && <p className="error-text" role="alert">{p.error}</p>}
           <div className="actions">
-            <button type="submit" className="btn btn-secondary" disabled={p.busy || p.url.trim() === ""}>
+            <button type="submit" className="btn btn-secondary" disabled={p.busy || p.locked || p.url.trim() === ""}>
               {p.busy ? "Connecting…" : "Connect"}
             </button>
           </div>

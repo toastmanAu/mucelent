@@ -41,14 +41,19 @@ export type WalletState =
   | { kind: "error"; message: string };
 
 export type WalletEvent =
-  | { type: "started"; address: string; balance: bigint; channel: ChannelInfo | null; priceShannons: bigint; now: number }
+  /** `channels`: every non-closed channel to the provider (ListenerNode.channelsTo). */
+  | { type: "started"; address: string; balance: bigint; channels: ChannelInfo[]; priceShannons: bigint; now: number }
   | { type: "start_failed"; message: string }
   | { type: "topup" }
   | { type: "topup_sent"; txHash: string; now: number }
   | { type: "topup_failed"; kind: "limit" | "uncertain" | "unavailable"; faucetUrl: string; now: number }
   /** One balance poll while waiting for a top-up; `balance` null means the poll failed. */
   | { type: "funds_poll"; balance: bigint | null; now: number }
-  /** The listener asked to open (or add) a channel. */
+  /**
+   * The listener asked to open (or add) a channel. Always handed to openChannel, which re-checks
+   * the channels under its lock: it waits on a pending channel (perhaps opened since start, or in
+   * another tab) and only reports insufficient funds when there is nothing to wait on.
+   */
   | { type: "open"; now: number }
   | { type: "opened" }
   /** `insufficientHave` is set when the node refused for lack of on-chain CKB. */
@@ -64,12 +69,17 @@ const PENDING = new Set([
 ]);
 
 function afterStart(e: Extract<WalletEvent, { type: "started" }>): WalletState {
-  const { address, balance, channel } = e;
-  if (channel?.state === "ChannelReady") {
-    if (channel.localBalance >= e.priceShannons) return { kind: "ready" };
-    return { kind: "channel_low", address, balance, channelBalance: channel.localBalance };
+  const { address, balance, channels } = e;
+  const ready = channels.filter((c) => c.state === "ChannelReady");
+  if (ready.some((c) => c.localBalance >= e.priceShannons)) return { kind: "ready" };
+  // A pending channel beats a too-small ready one: it is probably the "Add funds" channel from
+  // before a reload, and its 500 CKB are already locked, so asking for funds again would waste
+  // the one rate-limited top-up.
+  if (channels.some((c) => PENDING.has(c.state))) return { kind: "opening_channel", address, balance, since: e.now };
+  if (ready.length > 0) {
+    const channelBalance = ready.reduce((m, c) => (c.localBalance > m ? c.localBalance : m), 0n);
+    return { kind: "channel_low", address, balance, channelBalance };
   }
-  if (channel && PENDING.has(channel.state)) return { kind: "opening_channel", address, balance, since: e.now };
   if (balance >= NEED_SHANNONS) return { kind: "ready_to_open", address, balance };
   return { kind: "needs_funds", address, balance, problem: null };
 }
@@ -108,8 +118,7 @@ export function walletReducer(state: WalletState, event: WalletEvent): WalletSta
     case "ready_to_open":
     case "channel_low":
       if (event.type !== "open") return state;
-      if (state.balance >= NEED_SHANNONS) return { kind: "opening_channel", address: state.address, balance: state.balance, since: event.now };
-      return { kind: "needs_funds", address: state.address, balance: state.balance, problem: null };
+      return { kind: "opening_channel", address: state.address, balance: state.balance, since: event.now };
     case "opening_channel":
       if (event.type === "opened") return { kind: "ready" };
       if (event.type !== "open_failed") return state;

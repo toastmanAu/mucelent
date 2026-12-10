@@ -51,13 +51,17 @@ export interface ListenerNode {
   onchainBalance(): Promise<bigint>;
   /** The best channel to that peer (ready first, then pending, then closing); null if none or only closed. */
   channelTo(peerPubkey: string): Promise<ChannelInfo | null>;
+  /** Every non-closed channel to that peer: ready first, then pending, then closing; richest first within each. */
+  channelsTo(peerPubkey: string): Promise<ChannelInfo[]>;
   /**
    * Resolves once a channel to the peer is ChannelReady (reusing or waiting for an existing one).
    * `wsAddr` must be a `/ws`, `/wss` or `/tls/ws` multiaddr ending in `/p2p/<peer id>`.
    * Concurrent calls for one peer share a single open (a call that joins an open already in
    * flight does not change its address or amount); across tabs, Web Locks serialise them.
    * A ready channel counts only if its local balance is at least `minLocalShannons` (default 0);
-   * otherwise a new channel is opened next to it (Fiber v0.11 has no splicing).
+   * otherwise a new channel is opened next to it (Fiber v0.11 has no splicing). A caller that
+   * joined an open made for a lower minimum re-checks once it resolves and, if no channel
+   * covers its own minimum, runs its own open pass (under the same lock).
    */
   openChannel(
     peerPubkey: string, wsAddr: string, fundingShannons?: bigint, signal?: AbortSignal, minLocalShannons?: bigint,
@@ -279,7 +283,7 @@ function parseChannels(v: unknown): ParsedChannel[] {
  * Everything that is the same for a fiber-js node, a BYO fnn and the fake: the subclass only
  * supplies `call` (one Fiber RPC), the CKB capacity lookup, start-up and the key.
  */
-interface OpenFlight { promise: Promise<void>; controller: AbortController; waiters: number }
+interface OpenFlight { promise: Promise<void>; controller: AbortController; waiters: number; minLocal: bigint }
 
 /** Resolves/rejects with `p`, or rejects early when `signal` aborts (p keeps running). */
 function raceSignal<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -347,11 +351,15 @@ export abstract class FiberNodeBase implements ListenerNode {
   }
 
   async channelTo(peerPubkey: string): Promise<ChannelInfo | null> {
-    return (await this.channelsTo(normalizePubkey(peerPubkey)))[0] ?? null;
+    return (await this.listChannelsTo(normalizePubkey(peerPubkey)))[0] ?? null;
+  }
+
+  async channelsTo(peerPubkey: string): Promise<ChannelInfo[]> {
+    return this.listChannelsTo(normalizePubkey(peerPubkey));
   }
 
   /** Every non-closed channel to `peer` (already normalised): ready first, then pending, richest first. */
-  private async channelsTo(peer: string): Promise<ChannelInfo[]> {
+  private async listChannelsTo(peer: string): Promise<ChannelInfo[]> {
     const all = parseChannels(await this.call("list_channels", { pubkey: peer }));
     // Filter again ourselves: the node's answer is untrusted, and fiber-js may ignore the filter.
     const mine = all.filter((c) => c.pubkey === peer && c.state !== "Closed");
@@ -369,20 +377,37 @@ export abstract class FiberNodeBase implements ListenerNode {
     if (minLocalShannons < 0n) throw new TypeError("minLocalShannons must not be negative");
     signal?.throwIfAborted();
 
-    // Single flight per peer: a double click or a double effect joins the open in progress.
+    for (;;) {
+      const joined = await this.joinOrStartOpen(peer, addr, fundingShannons, minLocalShannons, signal);
+      // An open made for a lower minimum may have resolved on a channel too small for this caller.
+      if (joined === null || joined >= minLocalShannons) return;
+      if ((await this.listChannelsTo(peer)).some((c) => usable(c, minLocalShannons))) return;
+      signal?.throwIfAborted();
+    }
+  }
+
+  /**
+   * Single flight per peer: a double click or a double effect joins the open in progress.
+   * Returns null if this call started the open, else the minimum the joined open was made for.
+   */
+  private async joinOrStartOpen(
+    peer: string, addr: string, fundingShannons: bigint, minLocal: bigint, signal?: AbortSignal,
+  ): Promise<bigint | null> {
     let flight = this.opening.get(peer);
+    const joined = flight !== undefined;
     if (!flight) {
       const controller = new AbortController();
-      const promise = this.withOpenLock(peer, controller.signal, () => this.openOnce(peer, addr, fundingShannons, minLocalShannons, controller.signal))
+      const promise = this.withOpenLock(peer, controller.signal, () => this.openOnce(peer, addr, fundingShannons, minLocal, controller.signal))
         .finally(() => { if (this.opening.get(peer) === flight) this.opening.delete(peer); });
       promise.catch(() => {});
-      flight = { promise, controller, waiters: 0 };
+      flight = { promise, controller, waiters: 0, minLocal };
       this.opening.set(peer, flight);
     }
     const f = flight;
     f.waiters++;
     try {
-      return await raceSignal(f.promise, signal);
+      await raceSignal(f.promise, signal);
+      return joined ? f.minLocal : null;
     } finally {
       f.waiters--;
       // Stop the shared open's waiting only when every caller has given up.
@@ -403,7 +428,7 @@ export abstract class FiberNodeBase implements ListenerNode {
   ): Promise<void> {
     // A reused channel still needs a live connection to the peer (after a page reload the
     // browser node has none), or send_payment finds no route.
-    const existing = await this.channelsTo(peer);
+    const existing = await this.listChannelsTo(peer);
     if (existing.some((c) => usable(c, minLocal))) return this.connect(peer, wsAddr, signal);
     if (existing.some((c) => PENDING_STATES.has(c.state))) {
       await this.connect(peer, wsAddr, signal);
@@ -451,7 +476,7 @@ export abstract class FiberNodeBase implements ListenerNode {
       signal?.throwIfAborted();
       let list: ChannelInfo[] | undefined;
       try {
-        list = await this.channelsTo(peer);
+        list = await this.listChannelsTo(peer);
       } catch (e) {
         if (!(e instanceof FiberError)) throw e;
         list = undefined; // transient: try again

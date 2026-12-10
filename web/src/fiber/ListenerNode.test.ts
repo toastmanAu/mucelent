@@ -704,3 +704,41 @@ describe("openChannel with a minimum local balance", () => {
       .rejects.toBeInstanceOf(ChannelClosedError);
   });
 });
+
+// ---- Task 15 fix round 1 ----------------------------------------------------------------
+
+describe("channelsTo and per-caller minimums", () => {
+  it("channelsTo lists every non-closed channel to the peer, ready first", async () => {
+    const store = storeWith({});
+    store.addChannel(PROVIDER_A, "ChannelReady", 5n * CKB);
+    store.addChannel(PROVIDER_A, "AwaitingTxSignatures", 500n * CKB, "stall");
+    store.addChannel(PROVIDER_A, "Closed", 9n * CKB);
+    store.addChannel("03" + "dd".repeat(32), "ChannelReady", 1n);
+    expect(await new FakeNode(store, FAST).channelsTo("0x" + PROVIDER_A)).toEqual([
+      { state: "ChannelReady", localBalance: 5n * CKB },
+      { state: "AwaitingTxSignatures", localBalance: 500n * CKB },
+    ]);
+  });
+
+  it("a joiner with a higher minimum still ends with a usable channel; the first caller opens nothing", async () => {
+    const store = storeWith({ balanceShannons: 700n * CKB });
+    store.addChannel(PROVIDER_A, "ChannelReady", 5n * CKB);
+    const node = new FakeNode(store, FAST);
+    const a = node.openChannel(PROVIDER_A, WS_A); // min 0: the small channel is enough
+    const b = node.openChannel(PROVIDER_A, WS_A, DEFAULT_FUNDING_SHANNONS, undefined, 20n * CKB);
+    await Promise.all([a, b]);
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(1);
+    expect((await node.channelsTo(PROVIDER_A)).some((c) => c.state === "ChannelReady" && c.localBalance >= 20n * CKB)).toBe(true);
+  });
+
+  it("a joiner with a lower minimum rides the stricter open without a second one", async () => {
+    const store = storeWith({ balanceShannons: 700n * CKB });
+    store.addChannel(PROVIDER_A, "ChannelReady", 5n * CKB);
+    const node = new FakeNode(store, FAST);
+    await Promise.all([
+      node.openChannel(PROVIDER_A, WS_A, DEFAULT_FUNDING_SHANNONS, undefined, 20n * CKB),
+      node.openChannel(PROVIDER_A, WS_A),
+    ]);
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(1);
+  });
+});

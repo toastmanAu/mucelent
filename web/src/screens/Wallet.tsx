@@ -121,8 +121,8 @@ export function Wallet({ provider, node: browserNode, onReady, createRpcNode = d
         void (async () => {
           try {
             await node.start();
-            const [address, balance, channel] = await Promise.all([node.ckbAddress(), node.onchainBalance(), node.channelTo(peer.pubkey)]);
-            send({ type: "started", address, balance, channel, priceShannons: price, now: Date.now() });
+            const [address, balance, channels] = await Promise.all([node.ckbAddress(), node.onchainBalance(), node.channelsTo(peer.pubkey)]);
+            send({ type: "started", address, balance, channels, priceShannons: price, now: Date.now() });
           } catch (e) {
             if (signal.aborted) return;
             if (active.restored) {
@@ -223,6 +223,7 @@ export function Wallet({ provider, node: browserNode, onReady, createRpcNode = d
   };
 
   const connectByo = async () => {
+    if (state.kind === "opening_channel" || state.kind === "topping_up") return;
     setByoError(null);
     const url = byoUrl.trim();
     let candidate: ListenerNode;
@@ -248,6 +249,7 @@ export function Wallet({ provider, node: browserNode, onReady, createRpcNode = d
   };
 
   const isBrowser = active.byoUrl === null;
+  // Swapping nodes mid-open or mid-top-up would strand that step on the old node.
 
   return (
     <section className="wallet" aria-labelledby="wallet-title">
@@ -265,6 +267,7 @@ export function Wallet({ provider, node: browserNode, onReady, createRpcNode = d
       </div>
       <ByoPanel
         enabled={byoOn} activeUrl={active.byoUrl} url={byoUrl} token={byoToken} busy={byoBusy} error={byoError}
+        locked={state.kind === "opening_channel" || state.kind === "topping_up"}
         onToggle={toggleByo} onUrl={setByoUrl} onToken={setByoToken} onConnect={() => void connectByo()}
       />
     </section>

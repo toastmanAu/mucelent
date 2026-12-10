@@ -24,8 +24,9 @@ const PUB = "02" + "bb".repeat(32);
 const WS = "/dns4/a-ws.example.org/tcp/443/wss/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw";
 const FAUCET = "https://faucet.nervos.org/";
 
-const started = (balance: bigint, channel: { state: string; localBalance: bigint } | null): WalletEvent =>
-  ({ type: "started", address: ADDR, balance, channel, priceShannons: PRICE, now: 1000 });
+type Ch = { state: string; localBalance: bigint };
+const started = (balance: bigint, channel: Ch | Ch[] | null): WalletEvent =>
+  ({ type: "started", address: ADDR, balance, channels: channel === null ? [] : Array.isArray(channel) ? channel : [channel], priceShannons: PRICE, now: 1000 });
 const run = (events: WalletEvent[], from: WalletState = initialWalletState): WalletState =>
   events.reduce(walletReducer, from);
 
@@ -100,11 +101,31 @@ describe("walletReducer", () => {
     expect(s).toMatchObject({ kind: "needs_funds", problem: { kind: "unavailable", faucetUrl: FAUCET } });
   });
 
-  it("open from channel_low goes to opening with funds, to needs_funds without", () => {
+  it("open always hands over to openChannel, which re-checks channels and funds under its lock", () => {
     const low = run([started(700n * CKB, { state: "ChannelReady", localBalance: 1n })]);
     expect(walletReducer(low, { type: "open", now: 9 })).toMatchObject({ kind: "opening_channel", since: 9 });
+    // Even with too little on-chain: a channel may have gone pending since start; openChannel waits
+    // on it, and only reports insufficient funds when there is nothing to wait on.
     const poor = run([started(10n * CKB, { state: "ChannelReady", localBalance: 1n })]);
-    expect(walletReducer(poor, { type: "open", now: 9 })).toMatchObject({ kind: "needs_funds", balance: 10n * CKB });
+    const opening = walletReducer(poor, { type: "open", now: 9 });
+    expect(opening).toMatchObject({ kind: "opening_channel" });
+    expect(walletReducer(opening, { type: "open_failed", insufficientHave: 10n * CKB, message: "x" }))
+      .toMatchObject({ kind: "needs_funds", balance: 10n * CKB });
+  });
+
+  it("a pending channel next to a low ready one resumes opening, not channel_low or needs_funds", () => {
+    const s = run([started(100n * CKB, [
+      { state: "ChannelReady", localBalance: 5n * CKB },
+      { state: "AwaitingChannelReady", localBalance: 500n * CKB },
+    ])]);
+    expect(s).toMatchObject({ kind: "opening_channel" });
+  });
+
+  it("any ready channel that covers the price wins, and channel_low reports the richest ready one", () => {
+    expect(run([started(0n, [{ state: "ChannelReady", localBalance: 5n }, { state: "ChannelReady", localBalance: PRICE }])]))
+      .toEqual({ kind: "ready" });
+    expect(run([started(0n, [{ state: "ShuttingDown", localBalance: PRICE }, { state: "ChannelReady", localBalance: 7n }, { state: "ChannelReady", localBalance: 5n }])]))
+      .toMatchObject({ kind: "channel_low", channelBalance: 7n });
   });
 
   it("an insufficient-funds failure while opening goes back to needs_funds", () => {

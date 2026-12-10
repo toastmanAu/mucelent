@@ -274,6 +274,71 @@ describe("Wallet (rulings)", () => {
     expect(screen.getByRole("heading", { name: `Opening your channel with ${name}` })).toBeTruthy();
   });
 
+  it("a low ready channel plus a pending one waits on the pending one: no channel_low, no top-up", async () => {
+    const store = storeWith(100n * CKB); // 500 already locked in the pending channel
+    store.addChannel(PEER, "ChannelReady", 5n * CKB);
+    store.addChannel(PEER, "AwaitingChannelReady", 500n * CKB, "stall");
+    const f = topupFetch(200, { txHash: TX });
+    setup({ node: new FakeNode(store), fetch: f as unknown as typeof fetch });
+    await flush();
+    expect(screen.getByRole("heading", { name: "Opening your channel with Night Owl Studio" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /add funds|top me up/i })).toBeNull();
+    store.channels[1]!.state = "ChannelReady"; // the pending channel lands
+    await flush(5_000);
+    expect(screen.getByRole("heading", { name: "Channel ready" })).toBeTruthy();
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(0);
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("'Add funds' with too little on-chain still waits on a channel that went pending since start", async () => {
+    const store = storeWith(100n * CKB);
+    store.addChannel(PEER, "ChannelReady", 5n * CKB);
+    const f = topupFetch(200, { txHash: TX });
+    setup({ node: new FakeNode(store), fetch: f as unknown as typeof fetch });
+    await flush();
+    store.addChannel(PEER, "AwaitingChannelReady", 500n * CKB, "stall"); // e.g. opened from another tab
+    fireEvent.click(screen.getByRole("button", { name: "Add funds to channel" }));
+    await flush();
+    expect(screen.getByRole("heading", { name: /opening your channel/i })).toBeTruthy();
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("'Add funds' with too little on-chain and nothing pending goes to needs_funds", async () => {
+    const store = storeWith(100n * CKB);
+    store.addChannel(PEER, "ChannelReady", 5n * CKB);
+    setup({ node: new FakeNode(store) });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Add funds to channel" }));
+    await flush();
+    expect(screen.getByRole("button", { name: "Top me up" })).toBeTruthy();
+  });
+
+  it("locks the own-node switch while a channel opens or a top-up is in flight", async () => {
+    setup({ node: new FakeNode(storeWith(600n * CKB, { openBehaviour: "stall" })) });
+    await flush();
+    fireEvent.click(screen.getByRole("switch", { name: /use my own node/i }));
+    fireEvent.change(screen.getByLabelText(/rpc url/i), { target: { value: "http://127.0.0.1:8227" } });
+    expect((screen.getByRole("button", { name: "Connect" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: /open channel/i }));
+    await flush();
+    expect((screen.getByRole("switch", { name: /use my own node/i }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Connect" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/wait for the current step/i)).toBeTruthy();
+  });
+
+  it("locks the switch during topping_up too", async () => {
+    let release: (r: Response) => void = () => {};
+    const f = vi.fn(() => new Promise<Response>((res) => { release = res; }));
+    setup({ fetch: f as unknown as typeof fetch });
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Top me up" }));
+    await flush();
+    expect((screen.getByRole("switch", { name: /use my own node/i }) as HTMLInputElement).disabled).toBe(true);
+    release(new Response(JSON.stringify({ reason: "node_limit" }), { status: 429 }));
+    await flush();
+    expect((screen.getByRole("switch", { name: /use my own node/i }) as HTMLInputElement).disabled).toBe(false);
+  });
+
   it("clears its timers on unmount", async () => {
     const { unmount } = setup({ node: new FakeNode(storeWith(600n * CKB, { openBehaviour: "stall" })) });
     await flush();
