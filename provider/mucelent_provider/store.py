@@ -62,6 +62,18 @@ class Artifact:
     plain_path: str | None
 
 
+@dataclass(frozen=True)
+class Iteration:
+    """Iteration metadata joined with its artifact paths (None until rendered)."""
+    n: int
+    kind: str
+    lyrics: str
+    style: str
+    preview_path: str | None
+    blob_path: str | None
+    plain_path: str | None
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
   id TEXT PRIMARY KEY, idea TEXT NOT NULL, kind TEXT NOT NULL,
@@ -72,6 +84,10 @@ CREATE TABLE IF NOT EXISTS artifacts (
   request_id TEXT NOT NULL REFERENCES requests(id), iteration INTEGER NOT NULL,
   preview_path TEXT NOT NULL, blob_path TEXT, plain_path TEXT,
   PRIMARY KEY (request_id, iteration));
+CREATE TABLE IF NOT EXISTS iterations (
+  request_id TEXT NOT NULL REFERENCES requests(id), n INTEGER NOT NULL,
+  kind TEXT NOT NULL, lyrics TEXT NOT NULL, style TEXT NOT NULL,
+  PRIMARY KEY (request_id, n));
 """
 _COLS = "id, idea, kind, lyrics, style, state, payment_hash, credits_left, created_at, updated_at"
 
@@ -155,6 +171,24 @@ class Store:
                 "SELECT iteration, preview_path, blob_path, plain_path FROM artifacts"
                 " WHERE request_id=? ORDER BY iteration", (id,)).fetchall()
         return [Artifact(*r) for r in rows]
+
+    def record_iteration(self, id: str, n: int, kind: str, lyrics: str, style: str) -> None:
+        """Insert or replace iteration n's metadata. Iteration 0 is the paid first render."""
+        self.get(id)  # NotFound if missing
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO iterations VALUES (?,?,?,?,?)",
+                (id, n, kind, lyrics, style))
+
+    def iterations(self, id: str) -> list[Iteration]:
+        self.get(id)  # NotFound if missing
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT i.n, i.kind, i.lyrics, i.style, a.preview_path, a.blob_path, a.plain_path"
+                " FROM iterations i LEFT JOIN artifacts a"
+                " ON a.request_id = i.request_id AND a.iteration = i.n"
+                " WHERE i.request_id=? ORDER BY i.n", (id,)).fetchall()
+        return [Iteration(*r) for r in rows]
 
     def spend(self, id: str, action: str) -> int:
         if action not in self._costs:

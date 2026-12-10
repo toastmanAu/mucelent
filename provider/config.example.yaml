@@ -1,0 +1,16 @@
+# Mucelent provider config. Copy to config.yaml and edit.
+# Run: uv run mucelent-provider config.yaml --port 8400
+# The fnn RPC bearer token (if any) comes from the MUCELENT_FNN_TOKEN env var, never this file.
+id: provider-a
+name: "Provider A (RX 7900 XTX)"
+public_url: "https://mucelent.example.com/p/a"   # base for preview/blob/audio URLs
+fnn_rpc_url: "http://127.0.0.1:8250"
+fnn_ws_addr: "/dns4/mucelent-a-ws.example.com/tcp/443/wss/p2p/<peer-id>"
+price_shannons: 2000000000        # 20 CKB (Fibt) per paid request
+allowance: 10                     # credits per paid request; the first render is included
+costs: {song: 3, instrumental: 2, lyrics: 1}
+kinds: [song, instrumental]
+max_queue_eta_s: 1800             # refuse new invoices above this queue ETA
+broker_url: "http://127.0.0.1:8300"
+data_dir: "./data/provider-a"
+site_origin: "http://127.0.0.1:5173"

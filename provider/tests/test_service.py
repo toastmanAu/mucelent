@@ -1,0 +1,463 @@
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+
+import httpx
+import pytest
+
+from mucelent_provider import crypto, service
+from mucelent_provider.broker_client import JobNotFound, JobStatus
+from mucelent_provider.config import ProviderConfig
+from mucelent_provider.fiber_rpc import FiberRpcError
+from mucelent_provider.service import create_app
+from mucelent_provider.store import Store
+
+PRICE = 2_000_000_000
+BASE = "http://prov.test"
+
+
+class FakeRpc:
+    def __init__(self):
+        self.invoices: dict[str, str] = {}
+        self.created: list[dict] = []
+        self.settled: list[tuple[str, bytes]] = []
+        self.cancelled: list[str] = []
+        self.fail: set[str] = set()
+
+    def _maybe_fail(self, name):
+        if name in self.fail:
+            raise FiberRpcError(-1, f"{name} unavailable")
+
+    async def new_hold_invoice(self, amount_shannons, payment_hash, description, expiry_s):
+        self._maybe_fail("new_hold_invoice")
+        self.created.append(dict(amount_shannons=amount_shannons, payment_hash=payment_hash,
+                                 description=description, expiry_s=expiry_s))
+        self.invoices[payment_hash] = "Open"
+        return "fibt1" + payment_hash[2:18]
+
+    async def invoice_status(self, payment_hash):
+        self._maybe_fail("invoice_status")
+        if payment_hash not in self.invoices:
+            raise FiberRpcError(-32000, "invoice not found")
+        return self.invoices[payment_hash]
+
+    async def settle(self, payment_hash, preimage):
+        self._maybe_fail("settle")
+        self.settled.append((payment_hash, preimage))
+        self.invoices[payment_hash] = "Paid"
+
+    async def cancel(self, payment_hash):
+        self._maybe_fail("cancel")
+        self.cancelled.append(payment_hash)
+        self.invoices[payment_hash] = "Cancelled"
+
+    async def node_info(self):
+        return {"pubkey": "03" + "ab" * 32}
+
+
+def _sine(path: Path, seconds: int = 3) -> Path:
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+         "-i", f"sine=frequency=440:duration={seconds}:sample_rate=44100", "-ac", "2",
+         str(path)], check=True)
+    return path
+
+
+class FakeBroker:
+    """In-memory broker: every job is done on its first status poll unless told otherwise."""
+
+    def __init__(self, workdir: Path):
+        self.workdir = workdir
+        self.jobs: dict[str, tuple[str, dict]] = {}
+        self.submitted: list[tuple[str, dict]] = []
+        self.eta = 0
+        self.fail_kinds: set[str] = set()
+        self.hold = False
+        self.forget = False
+        self.lyrics_result = {"style": "synthpop, 120bpm", "lyrics": "[verse]\nhello"}
+
+    async def submit(self, kind, params):
+        jid = f"job{len(self.jobs)}"
+        self.jobs[jid] = (kind, params)
+        self.submitted.append((kind, params))
+        return jid
+
+    async def status(self, job_id):
+        if self.forget or job_id not in self.jobs:
+            raise JobNotFound(job_id)
+        kind, _ = self.jobs[job_id]
+        if self.hold:
+            return JobStatus("queued", 2, 300, None, None)
+        if kind in self.fail_kinds:
+            return JobStatus("failed", 0, 0, None, "boom")
+        if kind == "lyrics":
+            out = self.workdir / f"{job_id}.json"
+            out.write_text(json.dumps(self.lyrics_result))
+        else:
+            out = self.workdir / f"{job_id}.wav"
+            if not out.exists():
+                _sine(out)
+        return JobStatus("done", 0, 0, str(out), None)
+
+    async def queue_eta_s(self):
+        return self.eta
+
+
+class Env:
+    def __init__(self, tmp_path: Path):
+        self.tmp = tmp_path
+        self.cfg = ProviderConfig(
+            id="prov-a", name="Provider A", public_url=BASE, fnn_rpc_url="http://fnn",
+            fnn_ws_addr="/dns4/a.example/tcp/443/wss", price_shannons=PRICE,
+            kinds=["song", "instrumental"], broker_url="http://broker",
+            data_dir=str(tmp_path / "data"))
+        self.rpc = FakeRpc()
+        work = tmp_path / "broker"
+        work.mkdir()
+        self.broker = FakeBroker(work)
+        self.store = Store(tmp_path / "s.db", allowance=self.cfg.allowance, costs=self.cfg.costs)
+        self.build()
+
+    def build(self):
+        self.app = create_app(self.cfg, self.rpc, self.broker, self.store,
+                              run_loop=False, draft_poll_s=0.001)
+        self.svc = self.app.state.service
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url=BASE)
+
+    async def create(self, **over):
+        body = {"idea": "a song about rain", "kind": "song", "lyrics": "[verse]\nrain",
+                "style": "lofi"} | over
+        r = await self.client.post("/requests", json=body)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    async def settled_request(self):
+        req = await self.create()
+        self.rpc.invoices[req["payment_hash"]] = "Received"
+        await self.svc.tick()
+        assert self.store.get(req["id"]).state == "settled"
+        return req
+
+
+@pytest.fixture
+def env(tmp_path):
+    return Env(tmp_path)
+
+
+async def test_drafts_free_then_429_after_three(env):
+    body = {"idea": "rain", "kind": "song", "session": "sess-1"}
+    for _ in range(3):
+        r = await env.client.post("/drafts", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json() == env.broker.lyrics_result
+    r = await env.client.post("/drafts", json=body)
+    assert r.status_code == 429
+    # another session is not affected; nothing was ever invoiced
+    assert (await env.client.post("/drafts", json=body | {"session": "sess-2"})).status_code == 200
+    assert env.rpc.created == []
+    assert [k for k, _ in env.broker.submitted] == ["lyrics"] * 4
+    assert env.broker.submitted[0][1] == {"idea": "rain", "kind": "song"}
+
+
+async def test_draft_times_out_with_504(env, monkeypatch):
+    monkeypatch.setattr(service, "DRAFT_TIMEOUT_S", 0.05)
+    env.broker.hold = True
+    r = await env.client.post("/drafts", json={"idea": "x", "kind": "song", "session": "s"})
+    assert r.status_code == 504
+
+
+async def test_create_request_issues_hold_invoice_with_sha256_of_stored_key(env):
+    req = await env.create()
+    k = env.store.key(req["id"])
+    assert req["payment_hash"] == "0x" + hashlib.sha256(k).hexdigest()
+    assert req["amount_shannons"] == PRICE
+    (inv,) = env.rpc.created
+    assert inv == dict(amount_shannons=PRICE, payment_hash=req["payment_hash"],
+                       description="Mucelent: a song about rain", expiry_s=600)
+    assert req["invoice_address"].startswith("fibt1")
+    assert env.store.get(req["id"]).state == "invoiced"
+    # pay first: nothing rendered yet, and K never leaves the service
+    assert env.broker.submitted == []
+    assert k.hex() not in json.dumps(req)
+    got = (await env.client.get(f"/requests/{req['id']}")).json()
+    assert k.hex() not in json.dumps(got)
+    await env.svc.tick()  # invoice still Open
+    assert env.broker.submitted == [] and env.rpc.settled == []
+
+
+async def test_invoice_failure_cancels_request_with_502(env):
+    env.rpc.fail.add("new_hold_invoice")
+    r = await env.client.post("/requests", json={"idea": "x", "kind": "song", "lyrics": "l",
+                                                 "style": "s"})
+    assert r.status_code == 502 and r.json() == {"reason": "fiber_unavailable"}
+    assert [x.state for x in env.store.list_in({"invoiced", "cancelled"})] == ["cancelled"]
+
+
+async def test_received_starts_render_and_settles_with_key_after_blob_exists(env, monkeypatch):
+    encoded: list[bytes] = []
+    real_encode = service.encode_full
+
+    def spy_encode(wav, out):
+        res = real_encode(wav, out)
+        encoded.append(Path(out).read_bytes())
+        return res
+
+    monkeypatch.setattr(service, "encode_full", spy_encode)
+
+    real_settle = env.rpc.settle
+
+    async def settle_checks_blob(payment_hash, preimage):
+        # At the moment of settle the ciphertext must already be on disk.
+        (art,) = env.store.artifacts(req["id"])
+        assert Path(art.blob_path).is_file()
+        await real_settle(payment_hash, preimage)
+
+    env.rpc.settle = settle_checks_blob
+
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    await env.svc.tick()
+
+    assert env.broker.submitted == [("song", {"style": "lofi", "lyrics": "[verse]\nrain",
+                                              "seconds": service.SONG_SECONDS})]
+    (settled_hash, preimage) = env.rpc.settled[0]
+    assert len(env.rpc.settled) == 1
+    assert settled_hash == req["payment_hash"]
+    assert "0x" + hashlib.sha256(preimage).hexdigest() == req["payment_hash"]
+    assert env.store.get(req["id"]).state == "settled"
+
+    got = (await env.client.get(f"/requests/{req['id']}")).json()
+    (it0,) = got["iterations"]
+    assert it0["n"] == 0 and it0["kind"] == "song" and it0["audio_url"] is None
+    blob = (await env.client.get(it0["blob_url"].removeprefix(BASE))).content
+    assert crypto.decrypt_song(preimage, blob) == encoded[0]
+    assert encoded[0][:4] == b"OggS"
+    preview = await env.client.get(it0["preview_url"].removeprefix(BASE))
+    assert preview.status_code == 200 and preview.content[:4] == b"OggS"
+    # no plaintext full song is left behind anywhere under data_dir
+    for f in Path(env.cfg.data_dir).rglob("*"):
+        if f.is_file():
+            assert f.read_bytes() != encoded[0]
+    await env.svc.tick()
+    assert len(env.rpc.settled) == 1
+
+
+async def test_never_settles_without_ciphertext(env, monkeypatch):
+    def boom(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(env.store, "attach_artifact", boom)
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    for _ in range(2):
+        await env.svc.tick()
+    assert env.rpc.settled == []
+    assert env.store.get(req["id"]).state == "rendering"
+    # after repeated failures the held payment is released, never settled
+    for _ in range(service.MAX_FINALIZE_ATTEMPTS):
+        await env.svc.tick()
+    assert env.rpc.settled == []
+    assert env.rpc.cancelled == [req["payment_hash"]]
+    assert env.store.get(req["id"]).state == "cancelled"
+
+
+async def test_ready_without_blob_on_disk_does_not_settle(env):
+    req = await env.create()
+    rid = req["id"]
+    for s in ("paid_held", "rendering", "ready"):
+        env.store.transition(rid, s)
+    env.store.attach_artifact(rid, 0, "p.ogg", str(env.tmp / "missing.muc"))
+    await env.svc.tick()
+    assert env.rpc.settled == [] and env.store.get(rid).state == "ready"
+
+
+async def test_render_failure_cancels_invoice(env):
+    env.broker.fail_kinds.add("song")
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    env.rpc.fail.add("cancel")
+    await env.svc.tick()
+    # cancel RPC failed: state unchanged, retried next tick
+    assert env.store.get(req["id"]).state == "rendering"
+    env.rpc.fail.discard("cancel")
+    await env.svc.tick()
+    assert env.rpc.cancelled == [req["payment_hash"]]
+    assert env.rpc.settled == []
+    assert env.store.get(req["id"]).state == "cancelled"
+
+
+async def test_settle_failure_stays_ready_and_retries(env):
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    env.rpc.fail.add("settle")
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "ready"
+    env.rpc.fail.discard("settle")
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "settled"
+
+
+async def test_settled_on_node_but_not_recorded_is_reconciled(env):
+    # crash after settle RPC, before the state write: next settle errors, node says Paid
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    env.rpc.fail.add("settle")
+    await env.svc.tick()
+    env.rpc.invoices[req["payment_hash"]] = "Paid"
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "settled"
+
+
+async def test_expired_and_cancelled_invoices(env):
+    a = await env.create()
+    b = await env.create()
+    env.rpc.invoices[a["payment_hash"]] = "Expired"
+    env.rpc.invoices[b["payment_hash"]] = "Cancelled"
+    await env.svc.tick()
+    assert env.store.get(a["id"]).state == "expired"
+    assert env.store.get(b["id"]).state == "cancelled"
+    assert env.broker.submitted == []
+
+
+async def test_restart_requeues_held_requests(env):
+    req = await env.create()
+    rid = req["id"]
+    env.store.transition(rid, "paid_held")
+    env.store.transition(rid, "rendering")  # was rendering when the process died
+    env.broker.hold = True
+    env.build()  # new process: fresh in-memory job table
+    async with env.app.router.lifespan_context(env.app):
+        assert env.store.get(rid).state == "paid_held"
+        await env.svc.tick()
+    assert env.broker.submitted == [("song", {"style": "lofi", "lyrics": "[verse]\nrain",
+                                              "seconds": service.SONG_SECONDS})]
+    assert env.store.get(rid).state == "rendering"
+    got = (await env.client.get(f"/requests/{rid}")).json()
+    assert got["queue_position"] == 2 and got["eta_s"] == 300
+
+
+async def test_lost_broker_job_is_resubmitted(env):
+    env.broker.hold = True
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    await env.svc.tick()
+    env.broker.forget = True  # broker restarted and lost the job
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "paid_held"
+    env.broker.forget = env.broker.hold = False
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "settled"
+    assert len(env.broker.submitted) == 2
+
+
+async def test_refuses_invoice_when_queue_full(env):
+    env.broker.eta = 1801
+    r = await env.client.post("/requests", json={"idea": "x", "kind": "song", "lyrics": "l",
+                                                 "style": "s"})
+    assert r.status_code == 503
+    assert r.json() == {"reason": "queue_full", "queue_eta_s": 1801}
+    assert env.rpc.created == []
+    env.broker.eta = 1800
+    await env.create()
+    assert len(env.rpc.created) == 1
+
+
+async def test_iteration_spends_credits_and_returns_plain_audio(env):
+    req = await env.settled_request()
+    rid = req["id"]
+    r = await env.client.post(f"/requests/{rid}/iterations",
+                              json={"action": "instrumental", "style": "ambient"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"n": 1, "credits_left": 8}
+    assert env.broker.submitted[-1] == ("instrumental", {"style": "ambient",
+                                                        "seconds": service.INSTRUMENTAL_SECONDS})
+    await env.svc.tick()
+    got = (await env.client.get(f"/requests/{rid}")).json()
+    assert got["credits_left"] == 8
+    it1 = got["iterations"][1]
+    assert it1["n"] == 1 and it1["kind"] == "instrumental" and it1["blob_url"] is None
+    assert it1["pending"] is False
+    audio = await env.client.get(it1["audio_url"].removeprefix(BASE))
+    assert audio.status_code == 200 and audio.content[:4] == b"OggS"
+    # lyrics iteration: new words, no audio
+    r = await env.client.post(f"/requests/{rid}/iterations",
+                              json={"action": "lyrics", "instruction": "more rain"})
+    assert r.json() == {"n": 2, "credits_left": 7}
+    assert env.broker.submitted[-1] == ("lyrics", {
+        "idea": "a song about rain", "kind": "song", "previous_lyrics": "[verse]\nrain",
+        "instruction": "more rain"})
+    await env.svc.tick()
+    it2 = (await env.client.get(f"/requests/{rid}")).json()["iterations"][2]
+    assert (it2["lyrics"], it2["style"]) == (env.broker.lyrics_result["lyrics"],
+                                            env.broker.lyrics_result["style"])
+    assert it2["audio_url"] is None and it2["preview_url"] is None
+    # a song iteration without explicit lyrics uses the latest lyrics
+    await env.client.post(f"/requests/{rid}/iterations", json={"action": "song"})
+    assert env.broker.submitted[-1][1]["lyrics"] == env.broker.lyrics_result["lyrics"]
+    assert len(env.rpc.settled) == 1  # iterations never touch the invoice
+
+
+async def test_iteration_before_settled_is_409(env):
+    req = await env.create()
+    r = await env.client.post(f"/requests/{req['id']}/iterations", json={"action": "lyrics"})
+    assert r.status_code == 409
+    assert env.store.get(req["id"]).credits_left == 10
+    assert env.broker.submitted == []
+
+
+async def test_no_credits_is_402(env):
+    req = await env.settled_request()
+    rid = req["id"]
+    for left in (7, 4, 1):
+        r = await env.client.post(f"/requests/{rid}/iterations", json={"action": "song"})
+        assert r.json()["credits_left"] == left
+    before = len(env.broker.submitted)
+    r = await env.client.post(f"/requests/{rid}/iterations", json={"action": "song"})
+    assert r.status_code == 402 and r.json() == {"reason": "no_credits"}
+    assert len(env.broker.submitted) == before
+    r = await env.client.post(f"/requests/{rid}/iterations", json={"action": "lyrics"})
+    assert r.json()["credits_left"] == 0
+
+
+async def test_files_confined_to_data_dir(env):
+    secret = env.tmp / "secret.txt"
+    secret.write_text("nope")
+    data = Path(env.cfg.data_dir)
+    (data / "provider.db").write_text("db")
+    (data / "notes.ogg").write_text("not ours")
+    (data / ".work" / ("a" * 32 + "-0.ogg")).write_text("clear song in progress")
+    for name in ("..%2Fsecret.txt", "%2E%2E%2Fs.db", "s.db", "secret.txt", "provider.db",
+                 "notes.ogg", ".work%2F" + "a" * 32 + "-0.ogg", "0" * 32 + "-0.ogg"):
+        r = await env.client.get(f"/files/{name}")
+        assert r.status_code == 404, name
+
+
+async def test_info_and_cors(env):
+    env.broker.eta = 77
+    r = await env.client.get("/info", headers={"Origin": "http://127.0.0.1:5173"})
+    assert r.json() == {
+        "id": "prov-a", "name": "Provider A", "price_shannons": PRICE, "allowance": 10,
+        "costs": {"song": 3, "instrumental": 2, "lyrics": 1}, "kinds": ["song", "instrumental"],
+        "fnn_pubkey": "03" + "ab" * 32, "fnn_ws_addr": "/dns4/a.example/tcp/443/wss",
+        "queue_eta_s": 77}
+    assert r.headers["access-control-allow-origin"] == "http://127.0.0.1:5173"
+    r = await env.client.get("/info", headers={"Origin": "https://evil.example"})
+    assert "access-control-allow-origin" not in r.headers
+
+
+async def test_key_never_logged(env, caplog):
+    caplog.set_level("DEBUG")
+    req = await env.create()
+    k = env.store.key(req["id"])
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+
+    async def echoing_settle(payment_hash, preimage):
+        # a node error that echoes its params must not put K in our logs
+        raise FiberRpcError(-1, f"settle failed for preimage 0x{preimage.hex()}")
+
+    env.rpc.settle = echoing_settle
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "ready"
+    assert "settle" in caplog.text
+    assert k.hex() not in caplog.text and repr(k) not in caplog.text

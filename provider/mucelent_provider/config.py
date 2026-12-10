@@ -24,6 +24,7 @@ class ProviderConfig(BaseModel):
     max_queue_eta_s: int = 1800
     broker_url: str
     data_dir: str
+    site_origin: str = "http://127.0.0.1:5173"
 
     @field_validator("costs")
     @classmethod

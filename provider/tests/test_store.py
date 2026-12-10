@@ -130,3 +130,26 @@ def test_key_never_leaks_in_repr_or_errors(tmp_path):
     texts.append(msg(lambda: s.spend(r.id, "song"), NoCredits))
     for t in texts:
         assert k.hex() not in t and repr(k) not in t and str(list(k)) not in t
+
+
+def test_record_iteration_and_iterations_join_artifacts(store):
+    r = _mk(store)
+    store.record_iteration(r.id, 0, "song", "la la", "pop")
+    store.record_iteration(r.id, 1, "lyrics", "", "")
+    store.attach_artifact(r.id, 0, "p0.ogg", "b0.muc")
+    its = store.iterations(r.id)
+    assert [(i.n, i.kind, i.lyrics, i.style) for i in its] == [
+        (0, "song", "la la", "pop"), (1, "lyrics", "", "")]
+    assert (its[0].preview_path, its[0].blob_path, its[0].plain_path) == ("p0.ogg", "b0.muc", None)
+    assert (its[1].preview_path, its[1].blob_path, its[1].plain_path) == (None, None, None)
+    # upsert: a finished lyrics job overwrites the placeholder
+    store.record_iteration(r.id, 1, "lyrics", "new words", "jazz")
+    assert store.iterations(r.id)[1].lyrics == "new words"
+    assert store.iterations(_mk(store).id) == []
+
+
+def test_iterations_unknown_request_raises(store):
+    with pytest.raises(NotFound):
+        store.iterations("missing")
+    with pytest.raises(NotFound):
+        store.record_iteration("missing", 0, "song", "", "")

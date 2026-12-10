@@ -1,0 +1,544 @@
+"""Provider HTTP API and the pay-first hold-invoice payment loop.
+
+Money rules this module enforces:
+- A render starts only after the hold invoice reports `Received`.
+- `settle(hash, K)` is called only after the ciphertext is on disk, attached to
+  the request, and verified to decrypt with K.
+- A failed render is answered with `cancel`, never with `settle`.
+- K never leaves this process before settle: it is not logged, returned, or put
+  in an error.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import re
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import crypto
+from .broker_client import BrokerClient, BrokerError, JobNotFound, JobStatus
+from .config import ProviderConfig
+from .fiber_rpc import FiberRpc, FiberRpcError
+from .media import encode_full, make_preview
+from .store import NoCredits, NotFound, NotSettled, Request, Store
+
+log = logging.getLogger("mucelent.provider")
+
+SONG_SECONDS = 90
+INSTRUMENTAL_SECONDS = 60
+INVOICE_EXPIRY_S = 600
+# An invoice the node cannot find this long after creation is given up on.
+STALE_INVOICE_S = INVOICE_EXPIRY_S + 3600
+LOOP_INTERVAL_S = 2.0
+MAX_FINALIZE_ATTEMPTS = 3
+DRAFTS_PER_SESSION = 3
+DRAFT_POLL_S = 0.5
+DRAFT_TIMEOUT_S = 120.0
+MAX_DRAFT_SESSIONS = 10_000
+
+_FILE_NAME = re.compile(r"^[0-9a-f]{32}-\d{1,4}(-preview)?\.(ogg|muc)$")
+_MEDIA_TYPES = {".ogg": "audio/ogg", ".muc": "application/octet-stream"}
+
+
+def _reason(status: int, reason: str, **extra) -> JSONResponse:
+    return JSONResponse({"reason": reason, **extra}, status_code=status)
+
+
+def _redact(text: str, k: bytes) -> str:
+    return re.sub(re.escape(k.hex()), "<redacted>", text, flags=re.IGNORECASE)
+
+
+def _write_atomic(dest: Path, data: bytes, work_dir: Path) -> None:
+    tmp = work_dir / (dest.name + ".tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, dest)
+
+
+def _read_lyrics_result(path: str) -> tuple[str, str]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    lyrics, style = data.get("lyrics"), data.get("style")
+    if not isinstance(lyrics, str) or not isinstance(style, str):
+        raise ValueError("lyrics result lacks string lyrics/style")
+    return lyrics, style
+
+
+def _render_job(kind: str, lyrics: str, style: str) -> tuple[str, dict]:
+    if kind == "song":
+        return "song", {"style": style, "lyrics": lyrics, "seconds": SONG_SECONDS}
+    return "instrumental", {"style": style, "seconds": INSTRUMENTAL_SECONDS}
+
+
+class ProviderService:
+    """Owns the payment loop and the in-memory job tables (rebuilt on restart)."""
+
+    def __init__(self, cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: Store,
+                 *, draft_poll_s: float = DRAFT_POLL_S):
+        self.cfg, self.rpc, self.broker, self.store = cfg, rpc, broker, store
+        self.draft_poll_s = draft_poll_s
+        self.data_dir = Path(cfg.data_dir).resolve()
+        self.work_dir = self.data_dir / ".work"  # never served: /files names have no "/"
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        self._render_jobs: dict[str, str] = {}  # request id -> broker job (iteration 0)
+        self._iter_jobs: dict[tuple[str, int], tuple[str, str]] = {}  # (id, n) -> (job, action)
+        self._iter_failed: set[tuple[str, int]] = set()
+        self._job_status: dict[str, JobStatus] = {}
+        self._cancel_pending: set[str] = set()
+        self._finalize_failures: dict[str, int] = {}
+        self._drafts: dict[tuple[str, str], int] = {}
+        self._tick_lock = asyncio.Lock()
+        self._pubkey: str | None = None
+
+    # ---- payment loop -------------------------------------------------------
+
+    def requeue_on_startup(self) -> None:
+        """A render in flight when the process died is lost: render it again."""
+        for r in self.store.list_in({"rendering"}):
+            self.store.transition(r.id, "paid_held")
+            log.info("requeued %s after restart", r.id)
+
+    async def run(self) -> None:
+        while True:
+            try:
+                await self.tick()
+            except Exception:
+                log.exception("payment loop tick failed")
+            await asyncio.sleep(LOOP_INTERVAL_S)
+
+    async def tick(self) -> None:
+        async with self._tick_lock:
+            handlers = (("invoiced", self._on_invoiced), ("paid_held", self._on_paid_held),
+                        ("rendering", self._on_rendering), ("ready", self._on_ready))
+            for state, handler in handlers:
+                for r in self.store.list_in({state}):
+                    try:
+                        await handler(r)
+                    except Exception:
+                        log.exception("%s handler failed for %s", state, r.id)
+            await self._poll_iterations()
+
+    async def _on_invoiced(self, r: Request) -> None:
+        if r.payment_hash is None:  # died before the key was set: no invoice can exist
+            self.store.transition(r.id, "cancelled")
+            return
+        try:
+            status = await self.rpc.invoice_status(r.payment_hash)
+        except FiberRpcError as e:
+            if time.time() - r.created_at > STALE_INVOICE_S:
+                log.warning("invoice for %s unknown long after creation; expiring", r.id)
+                self.store.transition(r.id, "expired")
+            else:
+                log.warning("invoice_status failed for %s: %s", r.id, e)
+            return
+        if status == "Received":
+            self.store.transition(r.id, "paid_held")
+            log.info("payment held for %s", r.id)
+        elif status == "Expired":
+            self.store.transition(r.id, "expired")
+        elif status == "Cancelled":
+            self.store.transition(r.id, "cancelled")
+        elif status == "Paid":
+            log.error("invoice for %s is Paid but was never settled by us", r.id)
+
+    async def _on_paid_held(self, r: Request) -> None:
+        kind, params = _render_job(r.kind, r.lyrics, r.style)
+        job = await self.broker.submit(kind, params)  # BrokerError: retried next tick
+        self._render_jobs[r.id] = job
+        self.store.transition(r.id, "rendering")
+
+    async def _on_rendering(self, r: Request) -> None:
+        if r.id in self._cancel_pending:
+            await self._cancel(r)
+            return
+        job = self._render_jobs.get(r.id)
+        if job is None:
+            self.store.transition(r.id, "paid_held")
+            return
+        try:
+            st = await self.broker.status(job)
+        except JobNotFound:
+            log.warning("broker lost job for %s; resubmitting", r.id)
+            self._render_jobs.pop(r.id, None)
+            self.store.transition(r.id, "paid_held")
+            return
+        self._job_status[r.id] = st
+        if st.state == "failed":
+            log.warning("render failed for %s; cancelling invoice", r.id)
+            self._cancel_pending.add(r.id)
+            await self._cancel(r)
+        elif st.state == "done":
+            await self._finalize(r, st.result_path)
+
+    async def _finalize(self, r: Request, wav_path: str | None) -> None:
+        try:
+            if wav_path is None:
+                raise ValueError("done job without result_path")
+            await self._encrypt_and_attach(r.id, Path(wav_path))
+        except Exception:
+            n = self._finalize_failures.get(r.id, 0) + 1
+            self._finalize_failures[r.id] = n
+            log.exception("finalize failed for %s (attempt %d)", r.id, n)
+            if n >= MAX_FINALIZE_ATTEMPTS:
+                self._cancel_pending.add(r.id)
+                await self._cancel(r)
+            return
+        self.store.transition(r.id, "ready")
+        self._finalize_failures.pop(r.id, None)
+
+    async def _encrypt_and_attach(self, rid: str, wav: Path) -> None:
+        preview = self.data_dir / f"{rid}-0-preview.ogg"
+        blob_path = self.data_dir / f"{rid}-0.muc"
+        plain = self.work_dir / f"{rid}-0.ogg"
+        try:
+            await asyncio.to_thread(make_preview, wav, preview)
+            await asyncio.to_thread(encode_full, wav, plain)
+            blob = crypto.encrypt_song(self.store.key(rid), plain.read_bytes())
+        finally:
+            plain.unlink(missing_ok=True)  # the clear full song never outlives this call
+        _write_atomic(blob_path, blob, self.work_dir)
+        self.store.attach_artifact(rid, 0, preview, blob_path=blob_path)
+
+    def _blob_ok(self, rid: str, k: bytes) -> bool:
+        art = next((a for a in self.store.artifacts(rid) if a.iteration == 0), None)
+        if art is None or art.blob_path is None:
+            return False
+        try:
+            crypto.decrypt_song(k, Path(art.blob_path).read_bytes())
+        except (OSError, crypto.BadBlob):
+            return False
+        return True
+
+    async def _on_ready(self, r: Request) -> None:
+        k = self.store.key(r.id)
+        if not self._blob_ok(r.id, k):
+            log.error("%s is ready but its ciphertext is missing or invalid; not settling", r.id)
+            return
+        try:
+            await self.rpc.settle(r.payment_hash, k)
+        except FiberRpcError as e:
+            log.warning("settle failed for %s: %s", r.id, _redact(str(e), k))
+            if await self._invoice_status_or_none(r) != "Paid":  # crash after a past settle?
+                return
+        self.store.transition(r.id, "settled")
+        self._render_jobs.pop(r.id, None)
+        self._job_status.pop(r.id, None)
+        log.info("settled %s", r.id)
+
+    async def _cancel(self, r: Request) -> None:
+        try:
+            await self.rpc.cancel(r.payment_hash)
+        except FiberRpcError as e:
+            if await self._invoice_status_or_none(r) != "Cancelled":
+                log.warning("cancel failed for %s: %s; will retry", r.id, e)
+                return
+        self.store.transition(r.id, "cancelled")
+        self._cancel_pending.discard(r.id)
+        self._render_jobs.pop(r.id, None)
+        self._job_status.pop(r.id, None)
+        self._finalize_failures.pop(r.id, None)
+        log.info("cancelled %s; held payment released", r.id)
+
+    async def _invoice_status_or_none(self, r: Request) -> str | None:
+        try:
+            return await self.rpc.invoice_status(r.payment_hash)
+        except FiberRpcError:
+            return None
+
+    async def _poll_iterations(self) -> None:
+        for key, (job, action) in list(self._iter_jobs.items()):
+            try:
+                st = await self.broker.status(job)
+                self._job_status[key[0]] = st
+                if st.state == "done":
+                    await self._deliver_iteration(key, action, st.result_path)
+                elif st.state != "failed":
+                    continue
+                else:
+                    log.warning("iteration %s/%d failed", *key)
+                    self._iter_failed.add(key)
+            except Exception:
+                log.exception("iteration %s/%d could not be delivered", *key)
+                self._iter_failed.add(key)
+            self._iter_jobs.pop(key, None)
+            self._job_status.pop(key[0], None)
+
+    async def _deliver_iteration(self, key: tuple[str, int], action: str, result: str) -> None:
+        rid, n = key
+        if action == "lyrics":
+            lyrics, style = _read_lyrics_result(result)
+            self.store.record_iteration(rid, n, "lyrics", lyrics, style)
+            return
+        preview = self.data_dir / f"{rid}-{n}-preview.ogg"
+        plain = self.data_dir / f"{rid}-{n}.ogg"  # after settle: plain Opus, no encryption
+        await asyncio.to_thread(make_preview, Path(result), preview)
+        await asyncio.to_thread(encode_full, Path(result), plain)
+        self.store.attach_artifact(rid, n, preview, plain_path=plain)
+
+    # ---- views ---------------------------------------------------------------
+
+    def _url(self, path: str | None) -> str | None:
+        if path is None:
+            return None
+        return f"{self.cfg.public_url.rstrip('/')}/files/{Path(path).name}"
+
+    def request_view(self, r: Request) -> dict:
+        its = []
+        for it in self.store.iterations(r.id):
+            key = (r.id, it.n)
+            if it.n == 0:
+                pending = r.state in ("invoiced", "paid_held", "rendering", "ready")
+                failed = r.state in ("cancelled", "expired")
+            else:
+                pending, failed = key in self._iter_jobs, key in self._iter_failed
+            its.append({"n": it.n, "kind": it.kind, "lyrics": it.lyrics, "style": it.style,
+                        "preview_url": self._url(it.preview_path),
+                        "blob_url": self._url(it.blob_path),
+                        "audio_url": self._url(it.plain_path),
+                        "pending": pending, "failed": failed})
+        st = self._job_status.get(r.id)
+        active = st is not None and st.state in ("queued", "running")
+        return {"state": r.state, "credits_left": r.credits_left,
+                "queue_position": st.queue_position if active else None,
+                "eta_s": st.eta_s if active else None, "iterations": its}
+
+    def latest_text(self, rid: str) -> tuple[str, str]:
+        for it in reversed(self.store.iterations(rid)):
+            key = (rid, it.n)
+            if it.kind == "lyrics" and (key in self._iter_jobs or key in self._iter_failed
+                                        or (it.lyrics, it.style) == ("", "")):
+                continue
+            return it.lyrics, it.style
+        r = self.store.get(rid)
+        return r.lyrics, r.style
+
+    def file_path(self, name: str) -> Path | None:
+        if not _FILE_NAME.match(name):
+            return None
+        path = (self.data_dir / name).resolve()
+        if path.parent != self.data_dir or not path.is_file():
+            return None
+        return path
+
+    async def pubkey(self) -> str | None:
+        if self._pubkey is None:
+            try:
+                self._pubkey = (await self.rpc.node_info()).get("pubkey")
+            except FiberRpcError as e:
+                log.warning("node_info failed: %s", e)
+        return self._pubkey
+
+    def track_iteration(self, rid: str, n: int, job: str, action: str) -> None:
+        self._iter_jobs[(rid, n)] = (job, action)
+
+    def take_draft(self, session: str) -> bool:
+        key = (session, self.cfg.id)
+        used = self._drafts.get(key, 0)
+        if used >= DRAFTS_PER_SESSION:
+            return False
+        if key not in self._drafts and len(self._drafts) >= MAX_DRAFT_SESSIONS:
+            self._drafts.pop(next(iter(self._drafts)))
+        self._drafts[key] = used + 1
+        return True
+
+
+# ---- HTTP ----------------------------------------------------------------------
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class DraftBody(_Body):
+    idea: str = Field(min_length=1, max_length=2000)
+    kind: Literal["song", "instrumental"]
+    session: str = Field(min_length=1, max_length=128)
+
+
+class RequestBody(_Body):
+    idea: str = Field(min_length=1, max_length=2000)
+    kind: Literal["song", "instrumental"]
+    lyrics: str = Field(default="", max_length=10_000)
+    style: str = Field(min_length=1, max_length=500)
+
+
+class IterationBody(_Body):
+    action: Literal["song", "instrumental", "lyrics"]
+    lyrics: str | None = Field(default=None, max_length=10_000)
+    style: str | None = Field(default=None, max_length=500)
+    instruction: str | None = Field(default=None, max_length=1000)
+
+
+def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: Store,
+               *, run_loop: bool = True, draft_poll_s: float = DRAFT_POLL_S) -> FastAPI:
+    svc = ProviderService(cfg, rpc, broker, store, draft_poll_s=draft_poll_s)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        svc.requeue_on_startup()
+        task = asyncio.create_task(svc.run()) if run_loop else None
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+    app = FastAPI(title="Mucelent provider", lifespan=lifespan)
+    app.state.service = svc
+    app.add_middleware(CORSMiddleware, allow_origins=[cfg.site_origin],
+                       allow_methods=["GET", "POST"], allow_headers=["content-type"])
+
+    @app.get("/info")
+    async def info():
+        try:
+            eta = await broker.queue_eta_s()
+        except BrokerError:
+            eta = None
+        return {"id": cfg.id, "name": cfg.name, "price_shannons": cfg.price_shannons,
+                "allowance": cfg.allowance, "costs": cfg.costs, "kinds": cfg.kinds,
+                "fnn_pubkey": await svc.pubkey(), "fnn_ws_addr": cfg.fnn_ws_addr,
+                "queue_eta_s": eta}
+
+    @app.post("/drafts")
+    async def drafts(body: DraftBody):
+        if body.kind not in cfg.kinds:
+            return _reason(400, "unsupported_kind")
+        if not svc.take_draft(body.session):
+            return _reason(429, "draft_limit")
+        try:
+            job = await broker.submit("lyrics", {"idea": body.idea, "kind": body.kind})
+            deadline = time.monotonic() + DRAFT_TIMEOUT_S
+            while True:
+                st = await broker.status(job)
+                if st.state == "done":
+                    lyrics, style = _read_lyrics_result(st.result_path)
+                    return {"lyrics": lyrics, "style": style}
+                if st.state == "failed":
+                    return _reason(502, "draft_failed")
+                if time.monotonic() >= deadline:
+                    return _reason(504, "draft_timeout")
+                await asyncio.sleep(svc.draft_poll_s)
+        except (BrokerError, OSError, ValueError) as e:
+            log.warning("draft failed: %s", e)
+            return _reason(502, "broker_unavailable")
+
+    @app.post("/requests")
+    async def create_request(body: RequestBody):
+        if body.kind not in cfg.kinds:
+            return _reason(400, "unsupported_kind")
+        try:
+            eta = await broker.queue_eta_s()
+        except BrokerError:
+            return _reason(503, "broker_unavailable")
+        if eta > cfg.max_queue_eta_s:
+            return _reason(503, "queue_full", queue_eta_s=eta)
+        r = store.create(body.idea, body.kind, body.lyrics, body.style)
+        store.record_iteration(r.id, 0, body.kind, body.lyrics, body.style)
+        k = crypto.new_key()
+        store.set_key(r.id, k)  # exactly once, before invoicing
+        ph = crypto.payment_hash(k)
+        del k
+        try:
+            addr = await rpc.new_hold_invoice(cfg.price_shannons, ph,
+                                              f"Mucelent: {body.idea[:60]}", INVOICE_EXPIRY_S)
+        except FiberRpcError as e:
+            log.warning("new_hold_invoice failed for %s: %s", r.id, e)
+            store.transition(r.id, "cancelled")
+            with contextlib.suppress(FiberRpcError):  # in case it was created after all
+                await rpc.cancel(ph)
+            return _reason(502, "fiber_unavailable")
+        return {"id": r.id, "invoice_address": addr, "payment_hash": ph,
+                "amount_shannons": cfg.price_shannons}
+
+    @app.get("/requests/{rid}")
+    async def get_request(rid: str):
+        try:
+            return svc.request_view(store.get(rid))
+        except NotFound:
+            return _reason(404, "not_found")
+
+    @app.post("/requests/{rid}/iterations")
+    async def iterate(rid: str, body: IterationBody):
+        try:
+            r = store.get(rid)
+        except NotFound:
+            return _reason(404, "not_found")
+        if r.state != "settled":
+            return _reason(409, "not_settled", state=r.state)
+        if body.action != "lyrics" and body.action not in cfg.kinds:
+            return _reason(400, "unsupported_kind")
+        if r.credits_left < cfg.costs[body.action]:
+            return _reason(402, "no_credits")
+        base_lyrics, base_style = svc.latest_text(rid)
+        lyrics = base_lyrics if body.lyrics is None else body.lyrics
+        style = base_style if body.style is None else body.style
+        if body.action == "lyrics":
+            kind, params = "lyrics", {"idea": r.idea, "kind": r.kind, "previous_lyrics": lyrics}
+            if body.instruction:
+                params["instruction"] = body.instruction
+        else:
+            kind, params = _render_job(body.action, lyrics, style)
+        try:
+            job = await broker.submit(kind, params)
+        except BrokerError as e:
+            log.warning("iteration submit failed for %s: %s", rid, e)
+            return _reason(502, "broker_unavailable")
+        # No await from here on: spend, numbering and recording are atomic on the loop.
+        try:
+            left = store.spend(rid, body.action)
+        except NotSettled:
+            return _reason(409, "not_settled")
+        except NoCredits:
+            return _reason(402, "no_credits")
+        n = max(it.n for it in store.iterations(rid)) + 1
+        if body.action == "lyrics":
+            store.record_iteration(rid, n, "lyrics", "", "")  # filled in when the job is done
+        else:
+            store.record_iteration(rid, n, body.action, lyrics, style)
+        svc.track_iteration(rid, n, job, body.action)
+        return {"n": n, "credits_left": left}
+
+    @app.get("/files/{name}")
+    async def files(name: str):
+        path = svc.file_path(name)
+        if path is None:
+            return _reason(404, "not_found")
+        return FileResponse(path, media_type=_MEDIA_TYPES[path.suffix])
+
+    return app
+
+
+def main() -> None:
+    import uvicorn
+
+    ap = argparse.ArgumentParser(description="Mucelent provider service")
+    ap.add_argument("config")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8400)
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO)
+    cfg = ProviderConfig.load(args.config)
+    data = Path(cfg.data_dir)
+    data.mkdir(parents=True, exist_ok=True)
+    store = Store(data / "provider.db", allowance=cfg.allowance, costs=cfg.costs)
+    rpc = FiberRpc(cfg.fnn_rpc_url, os.environ.get("MUCELENT_FNN_TOKEN"))
+    app = create_app(cfg, rpc, BrokerClient(cfg.broker_url), store)
+    uvicorn.run(app, host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    main()

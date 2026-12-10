@@ -54,3 +54,15 @@ def test_non_positive_values_rejected(tmp_path, extra):
 def test_defaults_have_single_source():
     assert store_mod.DEFAULT_COSTS is cfg.DEFAULT_COSTS
     assert store_mod.DEFAULT_ALLOWANCE is cfg.DEFAULT_ALLOWANCE
+
+
+def test_site_origin_default_and_override(tmp_path):
+    assert load(tmp_path).site_origin == "http://127.0.0.1:5173"
+    assert load(tmp_path, "site_origin: https://mucelent.example\n").site_origin == (
+        "https://mucelent.example")
+
+
+def test_example_config_loads():
+    from pathlib import Path
+    c = ProviderConfig.load(Path(__file__).parent.parent / "config.example.yaml")
+    assert c.max_queue_eta_s == 1800 and c.costs == {"song": 3, "instrumental": 2, "lyrics": 1}
