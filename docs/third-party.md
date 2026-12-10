@@ -116,3 +116,23 @@ code is written for this project; these are installed, not copied.
 
 `@ckb-ccc/core` pulls in further transitive dependencies (noble curves/hashes, bech32, ws,
 ethers, @joyid/ckb); see the lock file.
+
+## Web app (Task 12)
+
+Mucelent's own code is written for this project; these are installed from npm, not copied.
+
+| Package | Version | Licence | Use |
+|---|---|---|---|
+| react, react-dom | 19.3.1 | MIT | UI |
+| idb | 8.0.4 | ISC | Small promise wrapper over IndexedDB (request persistence) |
+| vite (dev) | 8.4.2 | MIT | Dev server and bundler |
+| @vitejs/plugin-react (dev) | 6.3.1 | MIT | React transform for Vite |
+| typescript (dev) | 7.0.2 | Apache-2.0 | Type checking |
+| vitest (dev) | 5.1.2 | MIT | Tests |
+| jsdom (dev) | 29.1.1 | MIT | Browser DOM for tests |
+| fake-indexeddb (dev) | 6.2.9 | Apache-2.0 | IndexedDB in tests |
+| @testing-library/react, @testing-library/dom (dev) | 16.3.3, 10.4.2 | MIT | Component tests |
+| @types/react, @types/react-dom (dev) | 19.3.3, 19.3.0 | MIT | Type definitions |
+
+The app footer shows the licence attributions ("Powered by Stability AI" linking to
+https://stability.ai/, and "YuE2 by M-A-P (CC BY-NC 4.0)").

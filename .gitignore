@@ -12,3 +12,5 @@ site/data/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+web/node_modules/
+web/dist/
