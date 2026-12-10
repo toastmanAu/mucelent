@@ -287,6 +287,28 @@ seven: every unit `active`, `GET /api/providers` returned both providers online 
 back on 127.0.0.1 a few seconds later, the tunnel re-registered. Only 8240/8241 (fnn P2P) listen on
 0.0.0.0; RPC, broker, providers and site are 127.0.0.1-only.
 
+## Hold past invoice expiry (I-5, 2026-12-11, live testnet)
+
+A 1 CKB hold invoice from provider-a's fnn with a 120 s expiry, paid by the listener fnn over a 200 CKB
+channel, stayed `Received` / `Inflight` at +125, +150 and +180 s; `settle_invoice` at +180 s returned ok and
+both sides then read `Paid` / `Success` with the preimage (it hashes to the payment hash; the preimage was
+not logged). fnn ignores the hold timeout once an invoice is `Received` and only fails the TLC back near
+its own TLC expiry (24 h for the final hop), so a render that outlasts the invoice's expiry still settles.
+Details and source references: `docs/spike-results.md`. The listener fnn was stopped by PID afterwards.
+
+## Channel size (I-4, 2026-12-11, live testnet)
+
+The browser opens 200 CKB channels (`DEFAULT_FUNDING_SHANNONS`) and the Wallet screen asks for about
+270 CKB on-chain (200 plus 70 headroom for the funding cell's change and fees). fnn's floors, from the
+v0.11.0-rc2 source: funding must cover the reserved capacity, i.e. the shutdown cell's occupied capacity
+(commitment-lock args) plus the 1 CKB minimum shutdown fee, about 100 CKB; and the providers only
+auto-accept at least `open_channel_auto_accept_min_ckb_funding_amount` = 100 CKB. 200 leaves about 100 CKB
+spendable, enough for several songs (3 to 5 CKB each). Live: the listener fnn opened 200 CKB to provider-b,
+auto-accepted, `ChannelReady`, channel `0x45fa56df7951ad02fb9b72889325a0d3c23717a3f0656dfc83f2cfd5d47dac73`,
+funding tx `0x3f324acece338fbf18e492ed688a09fdafd3223675b8614fb2949b816d98c0d6` (block 23,344,028),
+listener on-chain 499.99999536 -> 299.99999072 CKB (200 CKB + 464 shannons fee). The I-5 payment above
+used that channel.
+
 ## Known limits
 
 - Public hostnames (site, `a.`/`b.` provider APIs) are not set up yet (Step 2, waiting for approval):

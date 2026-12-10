@@ -71,3 +71,25 @@ The statuses do NOT all come from one invoice: each fixture is the last response
 `web/src/fiber/__fixtures__/` (browser node, `invokeCommand("get_payment")`):
 - `get_payment-success.json`: payment hash `0x8ed11bca…2b69` (step 5, provider-a); contains the settled preimage, which is public once settled.
 - `get_payment-failed.json`: payment hash `0xe8f9976c…7b66` (step 6a, provider-a), `failed_error: "InvoiceCancelled"`.
+
+## Hold past invoice expiry (I-5, 2026-12-11, live testnet)
+Question: once a hold invoice's own expiry passes while the payer's TLC is held, can the provider still
+settle? Setup: the listener fnn (`ops/fnn/run.sh listener`, RPC 8252) paid a 1 CKB hold invoice from
+provider-a's fnn (`expiry` 120 s, payment hash `0xd128ca9328053e6bce5bb203e511b4c01615551f7aed7f34ba17e81582b70c8c`)
+over the listener's 200 CKB channel. Driver: a scratch script polling `get_invoice` / `get_payment`; the
+preimage was never logged (only `has_preimage` and a hash check).
+
+| t after pay | invoice (provider-a) | payment (listener) |
+|---|---|---|
+| +10 s, +60 s, +115 s | Received | Inflight |
+| +125 s, +150 s, +180 s (past the 120 s expiry) | Received | Inflight |
+| `settle_invoice` at +180 s | `ok` | |
+| +5 s, +20 s, +40 s after settle | Paid | Success, preimage present, sha256 matches the hash |
+
+Result: fnn keeps a held TLC past the invoice's expiry, and settling afterwards succeeds on both sides.
+Source agrees (`fiber-lib/src/fiber/network.rs`, `timeout_hold_tlc`): the hold timeout
+(`min(invoice timestamp + expiry, tlc.expiry)`, checked every 60 s by `CheckChannels`) is ignored once the
+invoice is `Received`; the TLC is only failed back as it nears its own `tlc.expiry`
+(`DEFAULT_FINAL_TLC_EXPIRY_DELTA` = 24 h for the final hop). So the invoice expiry bounds how long a payer
+can start paying, not how long the provider may take to settle; the provider's own render timeout is what
+bounds the hold in practice. No code change was needed.
