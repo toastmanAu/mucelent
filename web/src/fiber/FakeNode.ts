@@ -36,7 +36,8 @@ export class FakeFiberStore {
   readonly calls: FakeCall[] = [];
   /** Make the next N calls fail as if the node were unreachable. */
   failNext = 0;
-  readonly key = "0x" + "11".repeat(32);
+  /** Same format as BrowserNode.exportKey: fiberKey(32) ‖ ckbKey(32), hex. */
+  readonly key = "0x" + "11".repeat(32) + "22".repeat(32);
   private readonly invoices = new Map<string, string>();
 
   constructor(opts: FakeStoreOptions = {}) {

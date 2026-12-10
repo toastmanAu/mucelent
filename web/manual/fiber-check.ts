@@ -36,9 +36,9 @@ const check = {
     await node.openChannel(pubkey, wsAddr);
     return { readyMs: Math.round(performance.now() - t), channel: await check.channel(pubkey) };
   },
-  async pay(invoice: string) {
+  async pay(invoice: string, expectedHash: string) {
     const t = performance.now();
-    const { paymentHash } = await node.pay(invoice);
+    const { paymentHash } = await node.pay(invoice, expectedHash);
     return { paymentHash, ms: Math.round(performance.now() - t) };
   },
   async wait(hash: string) {
@@ -58,10 +58,10 @@ const check = {
     return out;
   },
   /** Steps 4-5 in one page session: open (or reuse) the channel, pay the hold invoice, wait for K. */
-  async run(pubkey: string, wsAddr: string, invoice: string) {
+  async run(pubkey: string, wsAddr: string, invoice: string, expectedHash: string) {
     const info = await check.info();
     const open = await check.open(pubkey, wsAddr);
-    const paid = await check.pay(invoice);
+    const paid = await check.pay(invoice, expectedHash);
     const waited = await check.wait(paid.paymentHash);
     return { info, open, paid, waited, channelAfter: await check.channel(pubkey) };
   },

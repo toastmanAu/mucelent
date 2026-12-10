@@ -45,16 +45,30 @@ export interface ListenerNode {
   onchainBalance(): Promise<bigint>;
   /** The best channel to that peer (ready first, then pending, then closing); null if none or only closed. */
   channelTo(peerPubkey: string): Promise<ChannelInfo | null>;
-  /** Resolves once a channel to the peer is ChannelReady (reusing or waiting for an existing one). */
+  /**
+   * Resolves once a channel to the peer is ChannelReady (reusing or waiting for an existing one).
+   * `wsAddr` must be a `/ws`, `/wss` or `/tls/ws` multiaddr ending in `/p2p/<peer id>`.
+   * Concurrent calls for one peer share a single open (a call that joins an open already in
+   * flight does not change its address or amount); across tabs, Web Locks serialise them.
+   */
   openChannel(peerPubkey: string, wsAddr: string, fundingShannons?: bigint, signal?: AbortSignal): Promise<void>;
-  /** Sends the payment and returns at once; use waitPreimage to follow it. */
-  pay(invoice: string): Promise<{ paymentHash: string }>;
+  /**
+   * Sends the payment and returns at once. `expectedPaymentHash` is the hash the provider
+   * returned with the invoice; if the node reports a different hash, this throws
+   * PaymentHashMismatchError. Callers must waitPreimage on the provider's hash, never on one
+   * the node echoes.
+   */
+  pay(invoice: string, expectedPaymentHash: string): Promise<{ paymentHash: string }>;
   /**
    * Polls until the payment is definitively Success (with a verified preimage) or Failed.
-   * Rejects only when `signal` aborts.
+   * Rejects when `signal` aborts, or with WaitPreimageError on an unexpected local failure
+   * (the payment may still be live then, so that is never reported as Failed).
    */
   waitPreimage(paymentHash: string, signal?: AbortSignal): Promise<PreimageResult>;
-  /** The node's secret key as hex, for the listener's own backup. */
+  /**
+   * The node's secret key, for the listener's own backup: `0x` + hex of
+   * fiberKey(32 bytes) ‖ ckbKey(32 bytes), i.e. 128 hex characters.
+   */
   exportKey(): Promise<string>;
 }
 
@@ -85,6 +99,22 @@ export class InsufficientFundsError extends FiberError {
   }
 }
 export class PeerConnectError extends FiberError {}
+/** The provider's peer address is not a ws/wss multiaddr with a peer id; nothing was dialled. */
+export class InvalidPeerAddressError extends FiberError {
+  constructor(readonly address: string) { super("the provider's peer address must be a ws/wss multiaddr ending in /p2p/<peer id>"); }
+}
+export class PaymentHashMismatchError extends FiberProtocolError {
+  constructor(readonly expected: string, readonly reported: string) {
+    super("the node paid an invoice whose payment hash differs from the provider's");
+  }
+}
+/** waitPreimage stopped on an unexpected local error; the payment's fate is unknown. */
+export class WaitPreimageError extends FiberError {
+  constructor(cause: unknown) {
+    super(`waiting for the preimage failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.cause = cause;
+  }
+}
 export class ChannelOpenTimeoutError extends FiberError {}
 export class ChannelClosedError extends FiberError {
   constructor(readonly state: string | null) {
@@ -136,6 +166,19 @@ export function normalizePubkey(pubkey: string): string {
   const p = pubkey.toLowerCase().replace(/^0x/, "");
   if (!/^0[23][0-9a-f]{64}$/.test(p)) throw new TypeError("peer pubkey must be a 33-byte compressed secp256k1 key in hex");
   return p;
+}
+
+// host / tcp port / ws | wss | tls/ws / p2p peer id (base58), and nothing else.
+const WS_MULTIADDR_RE =
+  /^\/(ip4|ip6|dns|dns4|dns6)\/[^/\s]+\/tcp\/(\d{1,5})\/(ws|wss|tls\/ws)\/p2p\/[1-9A-HJ-NP-Za-km-z]{32,64}$/;
+
+/** Only ws/wss peer addresses may be dialled: a provider must not steer the node to raw TCP. */
+export function validateWsMultiaddr(addr: unknown): string {
+  const a = typeof addr === "string" ? addr.trim() : "";
+  const m = WS_MULTIADDR_RE.exec(a);
+  const port = m ? Number(m[2]) : 0;
+  if (!m || port < 1 || port > 65535) throw new InvalidPeerAddressError(String(addr).slice(0, 200));
+  return a;
 }
 
 function normalizePaymentHash(h: string): string {
@@ -210,8 +253,30 @@ function parseChannels(v: unknown): ParsedChannel[] {
  * Everything that is the same for a fiber-js node, a BYO fnn and the fake: the subclass only
  * supplies `call` (one Fiber RPC), the CKB capacity lookup, start-up and the key.
  */
+interface OpenFlight { promise: Promise<void>; controller: AbortController; waiters: number }
+
+/** Resolves/rejects with `p`, or rejects early when `signal` aborts (p keeps running). */
+function raceSignal<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return p;
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) return reject(abortReason(signal));
+    const onAbort = () => reject(abortReason(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+interface LockManagerLike {
+  request(name: string, options: { signal?: AbortSignal }, fn: () => Promise<unknown>): Promise<unknown>;
+}
+function lockManager(): LockManagerLike | null {
+  const nav = (globalThis as { navigator?: { locks?: LockManagerLike } }).navigator;
+  return nav?.locks && typeof nav.locks.request === "function" ? nav.locks : null;
+}
+
 export abstract class FiberNodeBase implements ListenerNode {
   protected readonly timing: NodeTiming;
+  private readonly opening = new Map<string, OpenFlight>();
   private fundingLock: Script | null = null;
 
   protected constructor(timing: Partial<NodeTiming> = {}) {
@@ -260,12 +325,40 @@ export abstract class FiberNodeBase implements ListenerNode {
     peerPubkey: string, wsAddr: string, fundingShannons: bigint = DEFAULT_FUNDING_SHANNONS, signal?: AbortSignal,
   ): Promise<void> {
     const peer = normalizePubkey(peerPubkey);
-    if (typeof wsAddr !== "string" || !wsAddr.startsWith("/") || !wsAddr.includes("/p2p/")) {
-      throw new TypeError("wsAddr must be a multiaddr ending in /p2p/<peer id>");
-    }
+    const addr = validateWsMultiaddr(wsAddr);
     if (fundingShannons <= 0n) throw new TypeError("fundingShannons must be positive");
     signal?.throwIfAborted();
 
+    // Single flight per peer: a double click or a double effect joins the open in progress.
+    let flight = this.opening.get(peer);
+    if (!flight) {
+      const controller = new AbortController();
+      const promise = this.withOpenLock(peer, controller.signal, () => this.openOnce(peer, addr, fundingShannons, controller.signal))
+        .finally(() => { if (this.opening.get(peer) === flight) this.opening.delete(peer); });
+      promise.catch(() => {});
+      flight = { promise, controller, waiters: 0 };
+      this.opening.set(peer, flight);
+    }
+    const f = flight;
+    f.waiters++;
+    try {
+      return await raceSignal(f.promise, signal);
+    } finally {
+      f.waiters--;
+      // Stop the shared open's waiting only when every caller has given up.
+      if (f.waiters === 0 && signal?.aborted) f.controller.abort(abortReason(signal));
+    }
+  }
+
+  /** Cross-tab exclusion where Web Locks exist; same-instance exclusion is the in-flight map. */
+  private async withOpenLock(peer: string, signal: AbortSignal, fn: () => Promise<void>): Promise<void> {
+    const locks = lockManager();
+    if (!locks) return fn();
+    await locks.request(`mucelent-open-${peer}`, { signal }, fn);
+  }
+
+  /** Runs inside the lock, so it re-checks the peer's channels before opening. */
+  private async openOnce(peer: string, wsAddr: string, fundingShannons: bigint, signal: AbortSignal): Promise<void> {
     // A reused channel still needs a live connection to the peer (after a page reload the
     // browser node has none), or send_payment finds no route.
     const existing = await this.channelTo(peer);
@@ -331,12 +424,14 @@ export abstract class FiberNodeBase implements ListenerNode {
     }
   }
 
-  async pay(invoice: string): Promise<{ paymentHash: string }> {
+  async pay(invoice: string, expectedPaymentHash: string): Promise<{ paymentHash: string }> {
     if (typeof invoice !== "string" || invoice.trim() === "") throw new TypeError("invoice must be a non-empty string");
+    const expected = normalizePaymentHash(expectedPaymentHash);
     const o = obj(await this.call("send_payment", { invoice: invoice.trim() }), "send_payment");
     const h = hash32(o["payment_hash"]);
     if (!h) throw new FiberProtocolError("send_payment.payment_hash: expected 32-byte hex");
-    return { paymentHash: h };
+    if (h !== expected) throw new PaymentHashMismatchError(expected, h);
+    return { paymentHash: expected };
   }
 
   async waitPreimage(paymentHash: string, signal?: AbortSignal): Promise<PreimageResult> {
@@ -351,7 +446,7 @@ export abstract class FiberNodeBase implements ListenerNode {
         backoff = 0;
       } catch (e) {
         if (signal?.aborted) throw abortReason(signal);
-        if (!(e instanceof FiberError)) throw e;
+        if (!(e instanceof FiberError)) throw new WaitPreimageError(e);
         // Transient or unparseable: keep the payment alive, back off.
         backoff = nextBackoff(backoff, this.timing.pollMs, this.timing.maxBackoffMs);
         delay = backoff;

@@ -11,6 +11,9 @@ import {
   DEFAULT_FUNDING_SHANNONS,
   FiberProtocolError,
   InsufficientFundsError,
+  InvalidPeerAddressError,
+  PaymentHashMismatchError,
+  WaitPreimageError,
   POLL_MS,
   nextBackoff,
   type NodeTiming,
@@ -89,7 +92,7 @@ describe("waitPreimage", () => {
     const node = new FakeNode(store, FAST);
     const preimage = new Uint8Array(32).fill(7);
     const hash = await sha256Hex(preimage);
-    const { paymentHash } = await node.pay(store.invoice(hash));
+    const { paymentHash } = await node.pay(store.invoice(hash), hash);
     const p = node.waitPreimage(paymentHash);
     setTimeout(() => store.fail(hash, "InvoiceCancelled"), 10);
     expect(await p).toEqual({ status: "Failed", error: "InvoiceCancelled" });
@@ -101,7 +104,7 @@ describe("waitPreimage", () => {
     const hash = await sha256Hex(preimage);
     const before = new FakeNode(store, FAST);
     await before.start();
-    expect((await before.pay(store.invoice(hash))).paymentHash).toBe(hash);
+    expect((await before.pay(store.invoice(hash), hash)).paymentHash).toBe(hash);
     // "Reload": a brand-new instance on the same storage still sees the payment.
     const after = new FakeNode(store, FAST);
     await after.start();
@@ -139,6 +142,86 @@ describe("openChannel reconnect", () => {
   });
 });
 
+describe("openChannel single flight", () => {
+  it("two concurrent calls for the same peer open exactly one channel and both resolve", async () => {
+    const store = storeWith({ balanceShannons: 10_000n * CKB });
+    const node = new FakeNode(store, FAST);
+    await Promise.all([node.openChannel(PROVIDER_A, WS_A), node.openChannel("0x" + PROVIDER_A, WS_A)]);
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(1);
+    expect((await node.channelTo(PROVIDER_A))?.state).toBe("ChannelReady");
+    // settled: a later call starts fresh and reuses the ready channel
+    await node.openChannel(PROVIDER_A, WS_A);
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(1);
+  });
+
+  it("two node instances (tabs) on shared storage open once when navigator.locks serialises them", async () => {
+    const held = new Map<string, Promise<unknown>>();
+    const names: string[] = [];
+    const locks = {
+      request: (name: string, _opts: unknown, fn: () => Promise<unknown>) => {
+        names.push(name);
+        const prev = held.get(name) ?? Promise.resolve();
+        const run = prev.then(fn, fn);
+        held.set(name, run.catch(() => {}));
+        return run;
+      },
+    };
+    vi.stubGlobal("navigator", { ...navigator, locks });
+    try {
+      const store = storeWith({ balanceShannons: 10_000n * CKB });
+      await Promise.all([new FakeNode(store, FAST).openChannel(PROVIDER_A, WS_A), new FakeNode(store, FAST).openChannel(PROVIDER_A, WS_A)]);
+      expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(1);
+      expect(names).toEqual([`mucelent-open-${PROVIDER_A}`, `mucelent-open-${PROVIDER_A}`]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("one caller aborting does not abort the other's open", async () => {
+    const store = storeWith({ balanceShannons: 10_000n * CKB });
+    const node = new FakeNode(store, FAST);
+    const ac = new AbortController();
+    const first = node.openChannel(PROVIDER_A, WS_A, DEFAULT_FUNDING_SHANNONS, ac.signal);
+    const second = node.openChannel(PROVIDER_A, WS_A);
+    ac.abort(new DOMException("stop", "AbortError"));
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    await expect(second).resolves.toBeUndefined();
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(1);
+  });
+});
+
+describe("openChannel peer address", () => {
+  it("accepts ws and wss multiaddrs with a peer id", async () => {
+    for (const addr of [
+      "/dns4/mucelent-a-ws.wyltekindustries.com/tcp/443/wss/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw",
+      "/ip4/127.0.0.1/tcp/8240/ws/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw",
+      "/dns4/x.example/tcp/443/tls/ws/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw",
+    ]) {
+      const store = new FakeFiberStore({ balanceShannons: 10_000n * CKB });
+      store.reachable.set(addr, PROVIDER_A);
+      await new FakeNode(store, FAST).openChannel(PROVIDER_A, addr);
+      expect(store.calls.find((c) => c.method === "connect_peer")?.params, addr).toEqual({ address: addr });
+    }
+  });
+
+  it("rejects plain tcp, missing peer ids and junk before dialling", async () => {
+    for (const addr of [
+      "/ip4/10.0.0.1/tcp/22/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw",
+      "/ip4/127.0.0.1/tcp/8240/ws",
+      "/ip4/127.0.0.1/tcp/99999/ws/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw",
+      "/ip4/127.0.0.1/tcp/8240/ws/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw/p2p-circuit",
+      "/unix/tmp/sock/ws/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw",
+      "ws://127.0.0.1:8240",
+    ]) {
+      const store = new FakeFiberStore({ balanceShannons: 10_000n * CKB });
+      store.addChannel(PROVIDER_A, "ChannelReady", 1n);
+      const err = await new FakeNode(store, FAST).openChannel(PROVIDER_A, addr).catch((e: unknown) => e);
+      expect(err, addr).toBeInstanceOf(InvalidPeerAddressError);
+      expect(store.calls, addr).toHaveLength(0);
+    }
+  });
+});
+
 describe("RpcNode URL", () => {
   it("RpcNode refuses non-http(s) URLs", () => {
     for (const u of ["ws://127.0.0.1:8227", "file:///etc/passwd", "javascript:alert(1)", "127.0.0.1:8227", "", "ftp://x"]) {
@@ -172,7 +255,7 @@ describe("preimage verification", () => {
     const store = new FakeFiberStore();
     const hash = await sha256Hex(new Uint8Array(32).fill(1));
     const node = new FakeNode(store, FAST);
-    await node.pay(store.invoice(hash));
+    await node.pay(store.invoice(hash), hash);
     store.settle(hash, new Uint8Array(32).fill(2));
     expect((await node.waitPreimage(hash)).status).toBe("Failed");
   });
@@ -199,7 +282,7 @@ describe("waitPreimage polling", () => {
     const store = new FakeFiberStore();
     const node = new FakeNode(store);
     const hash = "0x" + "ab".repeat(32);
-    await node.pay(store.invoice(hash));
+    await node.pay(store.invoice(hash), hash);
     store.setStatus(hash, "Created");
     const ac = new AbortController();
     const p = node.waitPreimage(hash, ac.signal);
@@ -247,11 +330,28 @@ describe("waitPreimage polling", () => {
     const store = new FakeFiberStore();
     const node = new FakeNode(store, FAST);
     const hash = "0x" + "cd".repeat(32);
-    await node.pay(store.invoice(hash));
+    await node.pay(store.invoice(hash), hash);
     const ac = new AbortController();
     const p = node.waitPreimage(hash, ac.signal);
     setTimeout(() => ac.abort(new DOMException("stop", "AbortError")), 10);
     await expect(p).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("an unexpected local failure rejects with a typed error, never Failed", async () => {
+    const store = new FakeFiberStore();
+    const preimage = new Uint8Array(32).fill(9);
+    const hash = await sha256Hex(preimage);
+    const node = new FakeNode(store, FAST);
+    await node.pay(store.invoice(hash), hash);
+    store.settle(hash, preimage);
+    const spy = vi.spyOn(crypto.subtle, "digest").mockRejectedValueOnce(new Error("subtle broke"));
+    try {
+      const err = await node.waitPreimage(hash).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(WaitPreimageError);
+      expect((err as Error).cause).toMatchObject({ message: "subtle broke" });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("rejects a malformed payment hash argument", async () => {
@@ -330,10 +430,18 @@ describe("openChannel paths", () => {
 // ---- ruling 7: pay ---------------------------------------------------------------------
 
 describe("pay", () => {
+  it("refuses when the node's echoed hash differs from the provider's hash", async () => {
+    const { fn } = rpcFetch(() => ({ payment_hash: failedFixture.payment_hash, status: "Created" }));
+    const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
+    const err = await node.pay("fibt1invoice", successFixture.payment_hash).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PaymentHashMismatchError);
+    await expect(node.pay("fibt1invoice", "0x1234")).rejects.toThrow(TypeError);
+  });
+
   it("sends the invoice and returns the payment hash without polling", async () => {
     const { fn, calls } = rpcFetch(() => ({ payment_hash: successFixture.payment_hash, status: "Created" }));
     const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
-    expect(await node.pay("fibt1invoice")).toEqual({ paymentHash: successFixture.payment_hash });
+    expect(await node.pay("fibt1invoice", successFixture.payment_hash.toUpperCase().replace("0X", "0x"))).toEqual({ paymentHash: successFixture.payment_hash });
     expect(calls.map((c) => c.method)).toEqual(["send_payment"]);
     expect(calls[0]?.params).toEqual({ invoice: "fibt1invoice" });
   });
@@ -341,7 +449,7 @@ describe("pay", () => {
   it("a send_payment answer without a valid hash is a protocol error", async () => {
     const { fn } = rpcFetch(() => ({ status: "Created" }));
     const node = new RpcNode("http://127.0.0.1:8227", { fetch: fn, timing: FAST });
-    await expect(node.pay("fibt1invoice")).rejects.toBeInstanceOf(FiberProtocolError);
+    await expect(node.pay("fibt1invoice", successFixture.payment_hash)).rejects.toBeInstanceOf(FiberProtocolError);
   });
 });
 
@@ -354,7 +462,7 @@ describe("RpcNode transport", () => {
     expect(calls[0]?.body).toMatchObject({ jsonrpc: "2.0", method: "node_info", params: [] });
     expect(calls[0]?.headers.get("authorization")).toBeNull();
     const t = rpcFetch(() => ({ payment_hash: successFixture.payment_hash }));
-    await new RpcNode("http://127.0.0.1:8227", { fetch: t.fn, token: "biscuit-xyz" }).pay("fibt1x");
+    await new RpcNode("http://127.0.0.1:8227", { fetch: t.fn, token: "biscuit-xyz" }).pay("fibt1x", successFixture.payment_hash);
     expect(t.calls[0]?.body["params"]).toEqual([{ invoice: "fibt1x" }]);
     expect(t.calls[0]?.headers.get("authorization")).toBe("Bearer biscuit-xyz");
   });
@@ -426,6 +534,8 @@ describe("BrowserNode keys", () => {
     const dbs = (await indexedDB.databases()).map((d) => d.name);
     expect(dbs).toContain(keyDbName);
     expect(dbs).not.toContain("mucelent-requests");
+    const fakeKey = await new FakeNode(new FakeFiberStore()).exportKey();
+    expect(fakeKey).toMatch(/^0x[0-9a-f]{128}$/);
   });
 
   it("importKey restores a backup and refuses to replace a different stored key", async () => {
