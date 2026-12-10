@@ -15,7 +15,8 @@
     "@ckb-ccc/core": "^1.24.0",
     "@hono/node-server": "^2.1.11",
     "better-sqlite3": "^13.2.0",
-    "hono": "^5.0.1"
+    "hono": "^5.0.1",
+    "undici": "8.14.1"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",

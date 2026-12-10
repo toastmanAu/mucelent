@@ -284,6 +284,63 @@ describe("RegistryDirectory", () => {
   });
 });
 
+describe("RegistryDirectory connect-time pin", () => {
+  async function counting(): Promise<{ url: string; port: number; hits: () => number }> {
+    let n = 0;
+    const s = createServer((_q, res) => { n++; res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ fnn_pubkey: PK_A })); });
+    servers.push(s);
+    await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+    const port = (s.address() as AddressInfo).port;
+    return { url: `http://127.0.0.1:${port}`, port, hits: () => n };
+  }
+
+  it("positive control: a name pinned to an allowed address is fetched through the dispatcher", async () => {
+    const srv = await counting();
+    const url = `http://registry-rebind.test:${srv.port}`;
+    const dir = new RegistryDirectory(NO_RPC, fallback, {
+      allowLoopback: true,
+      lookup: async () => ["127.0.0.1"],
+      fetchRegistry: async () => [entry("a", url, PK_A)],
+    });
+    const list = await dir.list();
+    expect(list).toMatchObject([{ url, online: true }]);
+    expect(srv.hits()).toBe(1);
+  });
+
+  it("refuses a name that rebinds to a non-public address at connect time, though the pre-check passed", async () => {
+    const srv = await counting();
+    const url = `http://registry-rebind.test:${srv.port}`;
+    const answers: string[][] = [];
+    let calls = 0;
+    const lookup = async () => {
+      const a = calls++ === 0 ? ["1.1.1.1"] : ["127.0.0.1"]; // public for the check, loopback for the connect
+      answers.push(a);
+      return a;
+    };
+    const dir = new RegistryDirectory(NO_RPC, fallback, {
+      allowLoopback: false,
+      lookup,
+      fetchRegistry: async () => [entry("a", url, PK_A)],
+    });
+    const list = await dir.list();
+    expect(answers[0]).toEqual(["1.1.1.1"]); // pre-check saw a public address and let it through
+    expect(calls).toBeGreaterThanOrEqual(2); // the connect resolved again, through the pin
+    expect(list).toMatchObject([{ url, online: false }]);
+    expect(srv.hits()).toBe(0);
+  });
+
+  it("refuses a 302 redirect to an internal url", async () => {
+    const internal = await counting();
+    const s = createServer((_q, res) => { res.statusCode = 302; res.setHeader("location", `${internal.url}/info`); res.end(); });
+    servers.push(s);
+    await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+    const dir = new RegistryDirectory(NO_RPC, fallback, { allowLoopback: true, fetchRegistry: async () => [entry("a", url, PK_A)] });
+    expect(await dir.list()).toMatchObject([{ url, online: false }]);
+    expect(internal.hits()).toBe(0);
+  });
+});
+
 describe("config", () => {
   it("REGISTRY and REGISTRY_ALLOW_LOOPBACK are off unless exactly 1", () => {
     const base = { FAUCET_PRIVKEY: "11".repeat(32) };

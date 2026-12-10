@@ -163,3 +163,9 @@ Dev dependencies of `web/`, installed from npm; none of them is in the productio
 
 Playwright downloads its own Chromium build (BSD-3-Clause, with the usual Chromium third-party
 notices) into the user's cache; it is not part of the repository.
+
+## Site (TypeScript) dependencies added for the provider registry (Task 19)
+
+| Package | Version | Licence | How Mucelent uses it |
+|---|---|---|---|
+| `undici` (npm) | 8.14.1 (pinned) | MIT | `site/src/registry.ts`: an `Agent` with a connect-time `lookup` pin for registry `/info` fetches (SSRF / DNS-rebinding guard). Node's global fetch is undici, but Node does not export `Agent`, so the npm package is needed. |

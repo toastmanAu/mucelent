@@ -1,7 +1,8 @@
 import { ccc } from "@ckb-ccc/core";
 import { lookup as dnsLookup } from "node:dns/promises";
-import { BlockList, isIP } from "node:net";
-import { ProviderDirectory, type ProviderEntry, type ProviderSource } from "./providers.js";
+import { BlockList, isIP, type LookupFunction } from "node:net";
+import { Agent, fetch as undiciFetch } from "undici";
+import { ProviderDirectory, type FetchLike, type ProviderEntry, type ProviderSource } from "./providers.js";
 import { normalizeNodePubkey } from "./topup.js";
 
 /** ASCII "MUCPROV1": the first 8 bytes of every registry cell's output data. */
@@ -252,10 +253,44 @@ export async function isFetchableRegistryUrl(
     }
   }
   if (addrs.length === 0) return false;
-  return addrs.every((a) => {
-    const c = classifyAddress(a);
-    return c === "public" || (c === "loopback" && opts.allowLoopback);
-  });
+  return addrs.every((a) => isAllowedAddress(a, opts.allowLoopback));
+}
+
+function isAllowedAddress(addr: string, allowLoopback: boolean): boolean {
+  const c = classifyAddress(addr);
+  return c === "public" || (c === "loopback" && allowLoopback);
+}
+
+/**
+ * A `net` lookup that resolves the name ITSELF at connect time and refuses unless every address
+ * is allowed, so the socket can only go to an address that was checked: there is no second,
+ * unchecked resolution for a DNS-rebinding host to win. IP-literal hosts never reach a lookup;
+ * those are fully decided by isFetchableRegistryUrl.
+ */
+export function pinnedLookup(opts: { allowLoopback: boolean; lookup?: Lookup }): LookupFunction {
+  const resolve = opts.lookup ?? defaultLookup;
+  return ((hostname: string, options: { all?: boolean }, callback: (...a: unknown[]) => void) => {
+    resolve(hostname).then(
+      (addrs) => {
+        if (addrs.length === 0 || !addrs.every((a) => isAllowedAddress(a, opts.allowLoopback))) {
+          const err = Object.assign(new Error(`registry host ${hostname} resolves to a non-public address`), { code: "EREGISTRYADDR" });
+          callback(err);
+        } else if (options?.all) {
+          callback(null, addrs.map((address) => ({ address, family: isIP(address) })));
+        } else {
+          callback(null, addrs[0], isIP(addrs[0]!));
+        }
+      },
+      (e: unknown) => callback(e instanceof Error ? e : new Error(String(e))),
+    );
+  }) as unknown as LookupFunction;
+}
+
+/** fetch for registry urls: undici with the connect-time pin, redirects always refused. */
+export function createPinnedFetch(opts: { allowLoopback: boolean; lookup?: Lookup }): FetchLike {
+  const dispatcher = new Agent({ connect: { lookup: pinnedLookup(opts) } });
+  return (url, init) =>
+    undiciFetch(url, { ...(init as Parameters<typeof undiciFetch>[1]), redirect: "error", dispatcher }) as unknown as Promise<Response>;
 }
 
 // --- provider source --------------------------------------------------------------------------
@@ -279,6 +314,7 @@ export class RegistryDirectory implements ProviderSource {
   private state: { at: number; entries: RegistryEntry[] | null; dir: ProviderDirectory | null } | undefined;
   private inflight: Promise<void> | undefined;
   private readonly now: () => number;
+  private readonly fetchImpl: FetchLike;
 
   constructor(
     private readonly client: { requestor: RawRpc },
@@ -286,6 +322,7 @@ export class RegistryDirectory implements ProviderSource {
     private readonly opts: RegistryDirectoryOpts,
   ) {
     this.now = opts.now ?? Date.now;
+    this.fetchImpl = createPinnedFetch(opts);
   }
 
   async list(): Promise<ProviderEntry[]> {
@@ -330,7 +367,12 @@ export class RegistryDirectory implements ProviderSource {
     this.state = {
       at: this.now(),
       entries: kept,
-      dir: new ProviderDirectory(kept.map((e) => e.url), { now: this.opts.now, timeoutMs: this.opts.timeoutMs }),
+      // The pre-check above is only a cheap early filter; the pinned fetch is the guard.
+      dir: new ProviderDirectory(kept.map((e) => e.url), {
+        now: this.opts.now,
+        timeoutMs: this.opts.timeoutMs,
+        fetchImpl: this.fetchImpl,
+      }),
     };
   }
 }

@@ -5,6 +5,8 @@ export const CACHE_MS = 5000;
 
 export type ProviderEntry = Record<string, unknown> & { url: string; online: boolean };
 
+export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
+
 export interface ProviderSource {
   list(): Promise<ProviderEntry[]>;
 }
@@ -30,13 +32,15 @@ export class ProviderDirectory implements ProviderSource {
   private inflight: Promise<ProviderEntry[]> | undefined;
   private readonly now: () => number;
   private readonly timeoutMs: number;
+  private readonly fetchImpl: FetchLike;
 
   constructor(
     private readonly urls: readonly string[],
-    opts: { now?: () => number; timeoutMs?: number } = {},
+    opts: { now?: () => number; timeoutMs?: number; fetchImpl?: FetchLike } = {},
   ) {
     this.now = opts.now ?? Date.now;
     this.timeoutMs = opts.timeoutMs ?? INFO_TIMEOUT_MS;
+    this.fetchImpl = opts.fetchImpl ?? ((url, init) => fetch(url, init));
   }
 
   async list(): Promise<ProviderEntry[]> {
@@ -55,7 +59,7 @@ export class ProviderDirectory implements ProviderSource {
 
   private async fetchOne(url: string): Promise<ProviderEntry> {
     try {
-      const res = await fetch(`${url}/info`, {
+      const res = await this.fetchImpl(`${url}/info`, {
         signal: AbortSignal.timeout(this.timeoutMs),
         headers: { accept: "application/json" },
         redirect: "error",

@@ -243,9 +243,11 @@ The site does not trust the registry more than `providers.json`:
   `REGISTRY=1` only http(s) urls are fetched, and a url whose host is (or resolves to) a
   loopback, private (10/8, 172.16/12, 192.168/16, 100.64/10 incl. the tailnet), link-local
   (169.254/16 incl. cloud metadata, fe80::/10), ULA, multicast or unspecified address is refused.
-  Loopback is allowed only with `REGISTRY_ALLOW_LOOPBACK=1`. Residual risk: the check resolves
-  the name, then `fetch` resolves it again, so a DNS-rebinding host can still slip through. A
-  real deployment needs a pinned-address fetch or an egress proxy.
+  Loopback is allowed only with `REGISTRY_ALLOW_LOOPBACK=1`. The address is pinned at connect
+  time: registry `/info` fetches go through an undici `Agent` whose `connect.lookup` resolves the
+  name itself and refuses the socket unless every address passes the same check, so a
+  DNS-rebinding host cannot swap in an internal address after the early pre-check. Redirects are
+  refused (`redirect: "error"`), so a 302 cannot lead to an internal url either.
 
 **Known limit: the indexer scan.** The indexer needs a script in every search key, so the site
 searches the secp256k1 lock code with an empty args prefix: only secp-locked registrations are
