@@ -141,7 +141,6 @@ export class InsufficientFundsError extends FiberError {
   }
 }
 export class PeerConnectError extends FiberError {}
-/** The provider's peer address is not a ws/wss multiaddr with a peer id; nothing was dialled. */
 /**
  * A native fnn (bring-your-own node) was asked to dial `/wss` or `/tls/ws`. fnn is built without a
  * TLS transport: its connect_peer returns success and then never connects, so refuse up front.
@@ -152,8 +151,15 @@ export class UnsupportedTransportError extends FiberError {
   }
 }
 
+/**
+ * The provider's peer address is not one this node can dial: a multiaddr ending in
+ * /p2p/<peer id>, over ws/wss for the in-browser node, or plain TCP or /ws for a native fnn.
+ * Nothing was dialled.
+ */
 export class InvalidPeerAddressError extends FiberError {
-  constructor(readonly address: string) { super("the provider's peer address must be a ws/wss multiaddr ending in /p2p/<peer id>"); }
+  constructor(readonly address: string) {
+    super("the provider's peer address must be a multiaddr ending in /p2p/<peer id> (ws/wss for the in-browser node, plain TCP or /ws for your own fnn)");
+  }
 }
 export class PaymentHashMismatchError extends FiberProtocolError {
   constructor(readonly expected: string, readonly reported: string, readonly sent = false) {
@@ -228,7 +234,7 @@ export function normalizePubkey(pubkey: string): string {
 const WS_MULTIADDR_RE =
   /^\/(ip4|ip6|dns|dns4|dns6)\/[^/\s]+\/tcp\/(\d{1,5})\/(ws|wss|tls\/ws)\/p2p\/[1-9A-HJ-NP-Za-km-z]{32,64}$/;
 
-/** Only ws/wss peer addresses may be dialled: a provider must not steer the node to raw TCP. */
+/** The in-browser node dials only ws/wss: a provider must not steer it to raw TCP. */
 export function validateWsMultiaddr(addr: unknown): string {
   const a = typeof addr === "string" ? addr.trim() : "";
   const m = WS_MULTIADDR_RE.exec(a);
