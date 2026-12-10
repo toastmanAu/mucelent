@@ -5,6 +5,7 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.166.0",
     "uvicorn>=0.56.0",
+    "httpx>=0.29.0",
 ]
 
 [project.scripts]
@@ -15,6 +16,7 @@ dev = [
     "pytest",
     "pytest-asyncio>=1.5.0",
     "httpx>=0.29.0",
+    "respx>=0.23.1",
 ]
 
 [build-system]
@@ -26,5 +28,7 @@ packages = ["mucelent_broker"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m \"not live\""
+markers = ["live: needs a real Ollama on 127.0.0.1:11434 (run with -m live)"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

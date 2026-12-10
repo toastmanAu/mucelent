@@ -5,6 +5,7 @@ import argparse
 import uvicorn
 
 from .app import create_app, default_work_dir
+from .backends.text import TextBackend
 from .fake import FakeBackend
 
 KINDS = ("lyrics", "song", "instrumental")
@@ -16,9 +17,10 @@ def main() -> None:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8300)
     args = p.parse_args()
-    if not args.fake:
-        p.error("real backends are not wired yet (Tasks 8-10); pass --fake")
-    backends = {k: FakeBackend(k) for k in KINDS}
+    if args.fake:
+        backends = {k: FakeBackend(k) for k in KINDS}
+    else:  # song and instrumental arrive with Tasks 9 and 10
+        backends = {"lyrics": TextBackend()}
     uvicorn.run(create_app(backends, default_work_dir()), host=args.host, port=args.port)
 
 
