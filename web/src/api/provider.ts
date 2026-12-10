@@ -148,7 +148,8 @@ function url(base: string, o: Obj, k: string): string | null {
   return resolveUrl(b, raw.startsWith("/") && !raw.startsWith("//") ? `${b}${raw}` : raw);
 }
 
-function parseInfo(v: unknown): ProviderInfo {
+/** Validates a provider's `/info` body (also the entries of the site's `GET /api/providers`). */
+export function parseInfo(v: unknown): ProviderInfo {
   const o = obj(v, "info");
   return {
     id: str(o, "id"), name: str(o, "name"), priceShannons: num(o, "price_shannons"),

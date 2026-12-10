@@ -1,6 +1,18 @@
-:root { color-scheme: dark light; font-family: system-ui, sans-serif; }
-body { margin: 0; }
+@import "./styles/tokens.css";
+
+:root { color-scheme: dark; font-family: var(--font-sans); background: var(--color-bg); color: var(--color-text); }
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; font-size: var(--text-base); line-height: var(--leading-body); min-width: 320px; }
 .shell { min-height: 100vh; display: flex; flex-direction: column; }
-.header, .main, .footer { padding: 1rem 1.5rem; }
-.main { flex: 1; }
-.footer { font-size: 0.8rem; opacity: 0.75; }
+.header, .main, .footer { padding: var(--space-2) var(--space-3); }
+.header { padding-top: var(--space-3); }
+.brand { margin: 0; font-size: var(--text-lg); font-weight: var(--weight-bold); letter-spacing: -0.01em; }
+.main { flex: 1; padding-top: var(--space-4); padding-bottom: var(--space-6); }
+.lead { max-width: var(--content-max); margin: 0 auto; color: var(--color-text-muted); }
+.footer { font-size: var(--text-xs); color: var(--color-text-subtle); }
+.footer a { color: inherit; }
+
+@media (max-width: 480px) {
+  .header, .main, .footer { padding-left: var(--space-2); padding-right: var(--space-2); }
+  .main { padding-top: var(--space-3); }
+}

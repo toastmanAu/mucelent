@@ -46,6 +46,8 @@ export type PreimageResult =
 export interface ListenerNode {
   start(): Promise<void>;
   ckbAddress(): Promise<string>;
+  /** This node's compressed secp256k1 public key: 66 lowercase hex characters, no 0x (fnn style). */
+  nodePubkey(): Promise<string>;
   onchainBalance(): Promise<bigint>;
   /** The best channel to that peer (ready first, then pending, then closing); null if none or only closed. */
   channelTo(peerPubkey: string): Promise<ChannelInfo | null>;
@@ -54,8 +56,12 @@ export interface ListenerNode {
    * `wsAddr` must be a `/ws`, `/wss` or `/tls/ws` multiaddr ending in `/p2p/<peer id>`.
    * Concurrent calls for one peer share a single open (a call that joins an open already in
    * flight does not change its address or amount); across tabs, Web Locks serialise them.
+   * A ready channel counts only if its local balance is at least `minLocalShannons` (default 0);
+   * otherwise a new channel is opened next to it (Fiber v0.11 has no splicing).
    */
-  openChannel(peerPubkey: string, wsAddr: string, fundingShannons?: bigint, signal?: AbortSignal): Promise<void>;
+  openChannel(
+    peerPubkey: string, wsAddr: string, fundingShannons?: bigint, signal?: AbortSignal, minLocalShannons?: bigint,
+  ): Promise<void>;
   /** Decodes an invoice through this node (for showing "you are about to pay X CKB"). */
   inspectInvoice(invoice: string): Promise<InvoiceInfo>;
   /**
@@ -243,6 +249,10 @@ const PENDING_STATES = new Set([
 ]);
 const READY = "ChannelReady";
 
+function usable(c: ChannelInfo, minLocal: bigint): boolean {
+  return c.state === READY && c.localBalance >= minLocal;
+}
+
 function rank(state: string): number {
   if (state === READY) return 0;
   if (PENDING_STATES.has(state)) return 1;
@@ -294,6 +304,7 @@ export abstract class FiberNodeBase implements ListenerNode {
   protected readonly timing: NodeTiming;
   private readonly opening = new Map<string, OpenFlight>();
   private fundingLock: Script | null = null;
+  private pubkey: string | null = null;
 
   protected constructor(timing: Partial<NodeTiming> = {}) {
     this.timing = { ...DEFAULT_TIMING, ...timing };
@@ -312,7 +323,15 @@ export abstract class FiberNodeBase implements ListenerNode {
     const chain = str(info, "chain_hash", "node_info").toLowerCase();
     if (chain !== CKB_TESTNET_CHAIN_HASH) throw new WrongNetworkError(chain);
     this.fundingLock = parseScript(info["default_funding_lock_script"], "node_info.default_funding_lock_script");
+    const pk = info["pubkey"];
+    this.pubkey = typeof pk === "string" && /^(0x)?0[23][0-9a-f]{64}$/i.test(pk) ? pk.toLowerCase().replace(/^0x/, "") : null;
     return this.fundingLock;
+  }
+
+  async nodePubkey(): Promise<string> {
+    if (this.pubkey === null) await this.loadNodeInfo();
+    if (this.pubkey === null) throw new FiberProtocolError("node_info.pubkey: expected a 33-byte compressed secp256k1 key");
+    return this.pubkey;
   }
 
   private async lock(): Promise<Script> {
@@ -328,28 +347,33 @@ export abstract class FiberNodeBase implements ListenerNode {
   }
 
   async channelTo(peerPubkey: string): Promise<ChannelInfo | null> {
-    const peer = normalizePubkey(peerPubkey);
+    return (await this.channelsTo(normalizePubkey(peerPubkey)))[0] ?? null;
+  }
+
+  /** Every non-closed channel to `peer` (already normalised): ready first, then pending, richest first. */
+  private async channelsTo(peer: string): Promise<ChannelInfo[]> {
     const all = parseChannels(await this.call("list_channels", { pubkey: peer }));
     // Filter again ourselves: the node's answer is untrusted, and fiber-js may ignore the filter.
     const mine = all.filter((c) => c.pubkey === peer && c.state !== "Closed");
     mine.sort((a, b) => rank(a.state) - rank(b.state) || (b.localBalance > a.localBalance ? 1 : b.localBalance < a.localBalance ? -1 : 0));
-    const best = mine[0];
-    return best ? { state: best.state, localBalance: best.localBalance } : null;
+    return mine.map((c) => ({ state: c.state, localBalance: c.localBalance }));
   }
 
   async openChannel(
     peerPubkey: string, wsAddr: string, fundingShannons: bigint = DEFAULT_FUNDING_SHANNONS, signal?: AbortSignal,
+    minLocalShannons = 0n,
   ): Promise<void> {
     const peer = normalizePubkey(peerPubkey);
     const addr = validateWsMultiaddr(wsAddr);
     if (fundingShannons <= 0n) throw new TypeError("fundingShannons must be positive");
+    if (minLocalShannons < 0n) throw new TypeError("minLocalShannons must not be negative");
     signal?.throwIfAborted();
 
     // Single flight per peer: a double click or a double effect joins the open in progress.
     let flight = this.opening.get(peer);
     if (!flight) {
       const controller = new AbortController();
-      const promise = this.withOpenLock(peer, controller.signal, () => this.openOnce(peer, addr, fundingShannons, controller.signal))
+      const promise = this.withOpenLock(peer, controller.signal, () => this.openOnce(peer, addr, fundingShannons, minLocalShannons, controller.signal))
         .finally(() => { if (this.opening.get(peer) === flight) this.opening.delete(peer); });
       promise.catch(() => {});
       flight = { promise, controller, waiters: 0 };
@@ -374,14 +398,16 @@ export abstract class FiberNodeBase implements ListenerNode {
   }
 
   /** Runs inside the lock, so it re-checks the peer's channels before opening. */
-  private async openOnce(peer: string, wsAddr: string, fundingShannons: bigint, signal: AbortSignal): Promise<void> {
+  private async openOnce(
+    peer: string, wsAddr: string, fundingShannons: bigint, minLocal: bigint, signal: AbortSignal,
+  ): Promise<void> {
     // A reused channel still needs a live connection to the peer (after a page reload the
     // browser node has none), or send_payment finds no route.
-    const existing = await this.channelTo(peer);
-    if (existing?.state === READY) return this.connect(peer, wsAddr, signal);
-    if (existing && PENDING_STATES.has(existing.state)) {
+    const existing = await this.channelsTo(peer);
+    if (existing.some((c) => usable(c, minLocal))) return this.connect(peer, wsAddr, signal);
+    if (existing.some((c) => PENDING_STATES.has(c.state))) {
       await this.connect(peer, wsAddr, signal);
-      return this.waitReady(peer, true, signal);
+      return this.waitReady(peer, minLocal, true, signal);
     }
 
     const need = fundingShannons + OPEN_HEADROOM_SHANNONS;
@@ -393,7 +419,7 @@ export abstract class FiberNodeBase implements ListenerNode {
       pubkey: peer, funding_amount: "0x" + fundingShannons.toString(16), public: false,
     }), "open_channel");
     str(opened, "temporary_channel_id", "open_channel");
-    return this.waitReady(peer, false, signal);
+    return this.waitReady(peer, minLocal, false, signal);
   }
 
   private async connect(peer: string, address: string, signal?: AbortSignal): Promise<void> {
@@ -414,24 +440,28 @@ export abstract class FiberNodeBase implements ListenerNode {
   }
 
   /**
-   * Polls until a channel to `peer` is ready. Once a pending channel has been seen, losing it
-   * (gone, closing, closed) is a ChannelClosedError; transient RPC errors are retried.
+   * Polls until a channel to `peer` is ready with at least `minLocal`. Once a pending channel has
+   * been seen, losing it (gone, closing, closed) is a ChannelClosedError; transient RPC errors are
+   * retried.
    */
-  private async waitReady(peer: string, seenPending: boolean, signal?: AbortSignal): Promise<void> {
+  private async waitReady(peer: string, minLocal: bigint, seenPending: boolean, signal?: AbortSignal): Promise<void> {
     const deadline = Date.now() + this.timing.channelReadyTimeoutMs;
     let seen = seenPending;
     for (;;) {
       signal?.throwIfAborted();
-      let ch: ChannelInfo | null | undefined;
+      let list: ChannelInfo[] | undefined;
       try {
-        ch = await this.channelTo(peer);
+        list = await this.channelsTo(peer);
       } catch (e) {
         if (!(e instanceof FiberError)) throw e;
-        ch = undefined; // transient: try again
+        list = undefined; // transient: try again
       }
-      if (ch?.state === READY) return;
-      if (ch && PENDING_STATES.has(ch.state)) seen = true;
-      else if (ch !== undefined && seen) throw new ChannelClosedError(ch?.state ?? null);
+      if (list?.some((c) => usable(c, minLocal))) return;
+      const pending = list?.find((c) => PENDING_STATES.has(c.state));
+      // The channel we were waiting on, for the messages: the pending one, else any not-ready one.
+      const ch = list === undefined ? undefined : (pending ?? list.find((c) => c.state !== READY) ?? null);
+      if (pending) seen = true;
+      else if (list !== undefined && seen) throw new ChannelClosedError(ch?.state ?? null);
       if (Date.now() >= deadline) {
         throw new ChannelOpenTimeoutError(
           `the channel was not ready after ${Math.round(this.timing.channelReadyTimeoutMs / 1000)} s${ch ? ` (state ${ch.state})` : ""}`);

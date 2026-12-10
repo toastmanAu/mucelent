@@ -1,0 +1,69 @@
+/* Mucelent design tokens. Every screen uses these; do not hard-code values next to them.
+ *
+ * Spacing: 8 px base (4 is the half step for tight inline gaps).
+ * Type: Major Third (1.25) from a 16 px body.
+ * Colour: dark theme, neutrals tinted with the brand hue (violet, 265) so nothing is a dead grey.
+ *         One accent (violet) for the single primary action per screen; semantic hues for status.
+ * Radius: one control radius, one surface radius, one pill.
+ */
+:root {
+  /* spacing */
+  --space-0-5: 4px;
+  --space-1: 8px;
+  --space-1-5: 12px;
+  --space-2: 16px;
+  --space-3: 24px;
+  --space-4: 32px;
+  --space-6: 48px;
+  --space-8: 64px;
+
+  /* type scale */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --text-xs: 0.75rem;   /* 12 */
+  --text-sm: 0.875rem;  /* 14 */
+  --text-base: 1rem;    /* 16 */
+  --text-lg: 1.25rem;   /* 20 */
+  --text-xl: 1.5rem;    /* 24 */
+  --text-2xl: 2rem;     /* 32 */
+  --leading-tight: 1.25;
+  --leading-body: 1.55;
+  --leading-small: 1.65;
+  --weight-regular: 400;
+  --weight-medium: 600;
+  --weight-bold: 700;
+
+  /* neutrals (hue 265) */
+  --color-bg: hsl(265, 20%, 7%);
+  --color-surface: hsl(265, 16%, 11%);
+  --color-surface-raised: hsl(265, 14%, 15%);
+  --color-border: hsl(265, 12%, 24%);
+  --color-text: hsl(265, 20%, 94%);
+  --color-text-muted: hsla(265, 20%, 94%, 0.68);
+  --color-text-subtle: hsla(265, 20%, 94%, 0.5);
+
+  /* accent: the one primary action per screen */
+  --color-accent: hsl(265, 85%, 66%);
+  --color-accent-hover: hsl(265, 85%, 72%);
+  --color-accent-text: hsl(265, 40%, 8%);
+  --color-focus: hsl(265, 95%, 78%);
+
+  /* semantic */
+  --color-success: hsl(150, 60%, 58%);
+  --color-warning: hsl(38, 92%, 62%);
+  --color-danger: hsl(0, 80%, 68%);
+  --color-info: hsl(205, 85%, 66%);
+
+  /* radii */
+  --radius-control: 8px;
+  --radius-surface: 16px;
+  --radius-pill: 999px;
+
+  /* elevation (shadows offset downward) */
+  --shadow-1: 0 1px 3px hsla(265, 40%, 2%, 0.4), 0 1px 2px hsla(265, 40%, 2%, 0.3);
+  --shadow-accent: 0 4px 14px hsla(265, 85%, 60%, 0.35);
+
+  /* layout */
+  --content-max: 40rem;
+  --touch-min: 44px;
+}

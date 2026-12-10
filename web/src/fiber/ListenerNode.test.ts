@@ -640,3 +640,67 @@ describe("BrowserNode keys", () => {
     expect(prefix).toBe("/mucelent-node");
   });
 });
+
+// ---- Task 15: nodePubkey and topping up an existing channel ---------------------------
+
+describe("nodePubkey", () => {
+  it("FakeNode returns a deterministic compressed key", async () => {
+    const a = await new FakeNode(new FakeFiberStore()).nodePubkey();
+    expect(a).toMatch(/^0[23][0-9a-f]{64}$/);
+    expect(await new FakeNode(new FakeFiberStore()).nodePubkey()).toBe(a);
+  });
+
+  it("RpcNode reads it from node_info and normalises 0x / upper case", async () => {
+    const { fn } = rpcFetch(() => ({ ...nodeInfo(), pubkey: "0x035B7E57AD978570307FD05433064A7EC6FE2DF3C5D6CEEDF484D9A9BF3342EBD0" }));
+    expect(await new RpcNode("http://127.0.0.1:8227", { fetch: fn }).nodePubkey())
+      .toBe("035b7e57ad978570307fd05433064a7ec6fe2df3c5d6ceedf484d9a9bf3342ebd0");
+  });
+
+  it("BrowserNode reads it from fiber-js node_info", async () => {
+    const f = fakeFiber();
+    const node = new BrowserNode({ keyDbName: `k-${Math.random()}`, createFiber: () => f.fiber });
+    expect(await node.nodePubkey()).toBe(nodeInfo().pubkey);
+  });
+
+  it("refuses a node_info pubkey that is not 02/03 + 64 hex", async () => {
+    for (const bad of [undefined, 42, "04" + "aa".repeat(32), "02" + "aa".repeat(31), "02" + "zz".repeat(32), "02" + "aa".repeat(33)]) {
+      const { fn } = rpcFetch(() => ({ ...nodeInfo(), pubkey: bad }));
+      await expect(new RpcNode("http://127.0.0.1:8227", { fetch: fn }).nodePubkey()).rejects.toBeInstanceOf(FiberProtocolError);
+    }
+  });
+});
+
+describe("openChannel with a minimum local balance", () => {
+  it("opens a second channel when the ready one cannot carry the payment, and waits for the new one", async () => {
+    const store = storeWith({ balanceShannons: 700n * CKB });
+    store.addChannel(PROVIDER_A, "ChannelReady", 5n * CKB);
+    const node = new FakeNode(store, FAST);
+    await node.openChannel(PROVIDER_A, WS_A, DEFAULT_FUNDING_SHANNONS, undefined, 20n * CKB);
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(1);
+    expect(store.channels.map((c) => c.state)).toEqual(["ChannelReady", "ChannelReady"]);
+    expect(await node.channelTo(PROVIDER_A)).toEqual({ state: "ChannelReady", localBalance: 500n * CKB });
+  });
+
+  it("reuses a ready channel that already covers the minimum", async () => {
+    const store = storeWith({ balanceShannons: 700n * CKB });
+    store.addChannel(PROVIDER_A, "ChannelReady", 30n * CKB);
+    await new FakeNode(store, FAST).openChannel(PROVIDER_A, WS_A, DEFAULT_FUNDING_SHANNONS, undefined, 20n * CKB);
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(0);
+  });
+
+  it("waits for a pending channel next to a too-small ready one instead of opening a third", async () => {
+    const store = storeWith({ balanceShannons: 700n * CKB });
+    store.addChannel(PROVIDER_A, "ChannelReady", 5n * CKB);
+    store.addChannel(PROVIDER_A, "AwaitingTxSignatures", 500n * CKB);
+    await new FakeNode(store, FAST).openChannel(PROVIDER_A, WS_A, DEFAULT_FUNDING_SHANNONS, undefined, 20n * CKB);
+    expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(0);
+    expect(store.channels[1]?.state).toBe("ChannelReady");
+  });
+
+  it("a new channel that closes is still a ChannelClosedError while a small ready one exists", async () => {
+    const store = storeWith({ balanceShannons: 700n * CKB, openBehaviour: "close" });
+    store.addChannel(PROVIDER_A, "ChannelReady", 5n * CKB);
+    await expect(new FakeNode(store, FAST).openChannel(PROVIDER_A, WS_A, DEFAULT_FUNDING_SHANNONS, undefined, 20n * CKB))
+      .rejects.toBeInstanceOf(ChannelClosedError);
+  });
+});
