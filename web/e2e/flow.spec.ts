@@ -1,0 +1,114 @@
+import { expect, test as base, type Page } from "@playwright/test";
+import { DEMO_PROVIDERS, FakeNetwork } from "./fakeProvider";
+
+// One fake provider network per test: a fresh "world" for every flow.
+const test = base.extend<{ net: FakeNetwork }>({
+  net: async ({}, use) => {
+    const net = new FakeNetwork(DEMO_PROVIDERS);
+    await net.start();
+    await use(net);
+    await net.stop();
+  },
+});
+
+/** Point the e2e build at this test's fake network and stub the site's provider directory. */
+async function open(page: Page, net: FakeNetwork): Promise<void> {
+  await page.addInitScript((url) => {
+    (window as unknown as { __mucelentE2e: { networkUrl: string } }).__mucelentE2e = { networkUrl: url };
+  }, net.url);
+  await page.route("**/api/providers", (route) => route.fulfill({ json: net.directory() }));
+  await page.goto("/");
+}
+
+/** Idea -> Draft -> Providers -> Wallet -> Pay, ending on the Pay screen for `provider`. */
+async function toPay(page: Page, provider = "Night Owl Studio", expectInvoice = true): Promise<void> {
+  await page.getByLabel("Your idea").fill("a night drive through a sleeping city");
+  await page.getByRole("button", { name: "Write the draft" }).click();
+  await expect(page.getByRole("textbox", { name: "Lyrics" })).toHaveValue(/Draft 1 about a night drive/);
+  await page.getByRole("button", { name: "Choose a provider" }).click();
+  await page.getByRole("button", { name: `Choose ${provider}` }).click();
+  await page.getByRole("button", { name: "Open channel" }).click();
+  if (expectInvoice) await expect(page.getByText("Your payment is held until your song is ready")).toBeVisible();
+}
+
+async function payAndWaitForRender(page: Page): Promise<void> {
+  await expect(page.getByTestId("pay-amount")).toHaveText("20 CKB");
+  await page.getByRole("button", { name: "Pay 20 CKB" }).click();
+  await expect(page.getByRole("heading", { name: "Rendering your song" })).toBeVisible();
+}
+
+async function expectUnlocked(page: Page): Promise<void> {
+  await expect(page.getByRole("heading", { name: "Unlocked" })).toBeVisible();
+  await expect(page.getByTestId("full-audio")).toHaveAttribute("src", /^blob:/);
+}
+
+test("happy path idea to unlocked song", async ({ page, net }) => {
+  await open(page, net);
+  await toPay(page);
+  await payAndWaitForRender(page);
+  await expect(page.getByText("Queue position 2")).toBeVisible();
+  await net.complete("alpha", "manual");
+  // The preview plays before the key arrives.
+  await expect(page.getByTestId("preview-audio")).toHaveAttribute("src", /^blob:/);
+  await expect(page.getByText("Unlocking when Night Owl Studio releases the key…")).toBeVisible();
+  await net.settle("alpha");
+  await expectUnlocked(page);
+  await expect(page.getByRole("link", { name: "Download" })).toHaveAttribute("href", /^blob:/);
+  await expect(page.getByText("10 credits left")).toBeVisible();
+});
+
+test("iteration spends credits", async ({ page, net }) => {
+  await open(page, net);
+  await toPay(page);
+  await payAndWaitForRender(page);
+  await net.complete("alpha", 0);
+  await expectUnlocked(page);
+  await expect(page.getByText("10 credits left")).toBeVisible();
+  await page.getByRole("button", { name: /^New version/ }).click();
+  await expect(page.getByText("7 credits left")).toBeVisible();
+  await expect(page.getByTestId("iteration-1-audio")).toHaveAttribute("src", /^blob:/);
+});
+
+test("reload during render", async ({ page, net }) => {
+  await open(page, net);
+  await toPay(page);
+  await payAndWaitForRender(page);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Rendering your song" })).toBeVisible();
+  await net.complete("alpha", 0);
+  await expectUnlocked(page);
+});
+
+test("render failure shows refunded", async ({ page, net }) => {
+  await open(page, net);
+  await toPay(page);
+  await payAndWaitForRender(page);
+  net.fail("alpha");
+  await expect(page.getByText("Render failed — your payment was returned")).toBeVisible();
+  // Done: a reload no longer resumes it.
+  await page.reload();
+  await expect(page.getByLabel("Your idea")).toBeVisible();
+});
+
+test("queue full disables provider", async ({ page, net }) => {
+  net.provider("alpha").queueFull = true;
+  await open(page, net);
+  await toPay(page, "Night Owl Studio", false);
+  await expect(page.getByRole("alert")).toContainText("queue is full");
+  await page.getByRole("button", { name: "Pick another provider" }).click();
+  await expect(page.getByRole("button", { name: "Choose Night Owl Studio" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Choose Basement Rig" })).toBeDisabled(); // offline
+});
+
+test("no credits shows message and disables actions", async ({ page, net }) => {
+  await open(page, net);
+  await toPay(page);
+  await payAndWaitForRender(page);
+  await net.complete("alpha", 0);
+  await expectUnlocked(page);
+  net.drain("alpha"); // spent in another tab
+  await page.getByRole("button", { name: /^New version/ }).click();
+  await expect(page.getByText("You've used all the credits for this song.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^New version/ })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /^Rewrite lyrics/ })).toBeDisabled();
+});

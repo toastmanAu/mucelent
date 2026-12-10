@@ -1,0 +1,171 @@
+// Step 5: pay the hold invoice. The order matters for money and for resume (controller ruling 1):
+//   on arrival: 1. createRequest  2. inspectInvoice with OUR node, refuse any amount mismatch
+//   on "Pay":   3. RequestsDb.save (before paying, so a reload resumes)  4. openChannel (reconnects
+//               the peer after a reload)  5. pay(invoice, payment_hash)  6. on to Progress.
+
+import { useEffect, useRef, useState } from "react";
+import {
+  BrokerUnavailableError, FiberUnavailableError as ProviderFiberUnavailable, ProviderClient, QueueFullError,
+  TooManyOpenError, UnsupportedKindError, type CreateRequestInput, type CreatedRequest,
+} from "../api/provider";
+import {
+  InvoiceRejectedError, PaymentHashMismatchError, type ListenerNode,
+} from "../fiber/ListenerNode";
+import { checkInvoice, type Job, type ProviderEntry } from "../state/flow";
+import type { RequestsDb } from "../state/requests";
+import { providerPeer, openErrorMessage } from "./walletMachine";
+import { formatCkb, Spinner } from "./WalletParts";
+
+export interface PayProps {
+  entry: ProviderEntry;
+  node: ListenerNode;
+  db: RequestsDb | null;
+  request: CreateRequestInput;
+  onPaid: (job: Job) => void;
+  onQueueFull: (providerUrl: string) => void;
+  onBack: () => void;
+}
+
+type Prepared =
+  | { ok: true; created: CreatedRequest; amount: bigint }
+  | { ok: false; message: string; queueFull: boolean };
+
+type PayState =
+  | { kind: "preparing" }
+  | { kind: "ready"; created: CreatedRequest; amount: bigint }
+  | { kind: "refused"; message: string; queueFull: boolean }
+  | { kind: "paying"; created: CreatedRequest; amount: bigint; step: string }
+  | { kind: "pay_failed"; created: CreatedRequest; amount: bigint; message: string };
+
+function createErrorMessage(e: unknown, name: string): Prepared {
+  if (e instanceof QueueFullError) return { ok: false, queueFull: true, message: `${name}'s queue is full right now. Pick another provider.` };
+  if (e instanceof TooManyOpenError) return { ok: false, queueFull: false, message: `${name} has too many unpaid requests right now. Try again in a few minutes.` };
+  if (e instanceof ProviderFiberUnavailable) return { ok: false, queueFull: false, message: `${name}'s Fiber node isn't answering, so it can't make an invoice. Try again or pick another provider.` };
+  if (e instanceof BrokerUnavailableError) return { ok: false, queueFull: false, message: `${name}'s GPU isn't available right now. Pick another provider.` };
+  if (e instanceof UnsupportedKindError) return { ok: false, queueFull: false, message: `${name} doesn't make that kind of track.` };
+  return { ok: false, queueFull: false, message: `Couldn't get an invoice from ${name}. Try again.` };
+}
+
+/** Steps 1-2: an invoice the listener's own node has checked. Nothing is paid here. */
+async function prepare(entry: ProviderEntry, node: ListenerNode, request: CreateRequestInput): Promise<Prepared> {
+  let created: CreatedRequest;
+  try {
+    created = await new ProviderClient(entry.url).createRequest(request);
+  } catch (e) {
+    return createErrorMessage(e, entry.info.name);
+  }
+  try {
+    const inv = await node.inspectInvoice(created.invoiceAddress);
+    const check = checkInvoice(inv, created.amountShannons, entry.info.priceShannons, created.paymentHash);
+    return check.ok ? { ok: true, created, amount: check.amount } : { ok: false, queueFull: false, message: check.message };
+  } catch {
+    return { ok: false, queueFull: false, message: "Your node couldn't read the invoice. Not paying." };
+  }
+}
+
+export function Pay({ entry, node, db, request, onPaid, onQueueFull, onBack }: PayProps) {
+  const [state, setState] = useState<PayState>({ kind: "preparing" });
+  const [attempt, setAttempt] = useState(0);
+  // One createRequest per attempt, even when StrictMode runs the effect twice.
+  const prepared = useRef<{ attempt: number; promise: Promise<Prepared> } | null>(null);
+  const lifetime = useRef<AbortController | null>(null);
+  const name = entry.info.name;
+
+  useEffect(() => {
+    lifetime.current = new AbortController();
+    return () => lifetime.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    if (prepared.current?.attempt !== attempt) prepared.current = { attempt, promise: prepare(entry, node, request) };
+    void prepared.current.promise.then((p) => {
+      if (!live) return;
+      setState(p.ok ? { kind: "ready", created: p.created, amount: p.amount } : { kind: "refused", message: p.message, queueFull: p.queueFull });
+    });
+    return () => { live = false; };
+  }, [attempt, entry, node, request]);
+
+  const pay = async () => {
+    if (state.kind !== "ready" && state.kind !== "pay_failed") return;
+    const { created, amount } = state;
+    const signal = lifetime.current?.signal;
+    const peer = providerPeer(entry.info);
+    const at = (step: string) => { if (!signal?.aborted) setState({ kind: "paying", created, amount, step }); };
+    const failed = (message: string) => { if (!signal?.aborted) setState({ kind: "pay_failed", created, amount, message }); };
+    if (!peer) return failed(`${name} can't take Fiber payments right now.`);
+    try {
+      at("Saving your request");
+      if (!db) throw new Error("storage");
+      await db.save({
+        providerUrl: entry.url, requestId: created.id, paymentHash: created.paymentHash,
+        invoice: created.invoiceAddress, createdAt: Date.now(),
+      });
+    } catch {
+      return failed("Couldn't save the request in this browser, so a reload couldn't find it. Not paying.");
+    }
+    try {
+      at(`Connecting to ${name}`);
+      await node.openChannel(peer.pubkey, peer.wsAddr, undefined, signal, amount);
+    } catch (e) {
+      if (signal?.aborted) return;
+      return failed(openErrorMessage(e, name));
+    }
+    try {
+      at("Sending your payment");
+      await node.pay(created.invoiceAddress, created.paymentHash);
+    } catch (e) {
+      if (signal?.aborted) return;
+      if (e instanceof PaymentHashMismatchError && !e.sent) return failed("The invoice doesn't match this request. Not paying.");
+      if (e instanceof InvoiceRejectedError) return failed("This invoice isn't one Mucelent pays. Not paying.");
+      // The payment may be on its way: watch it rather than offer a second payment.
+    }
+    if (!signal?.aborted) onPaid({ providerUrl: entry.url, requestId: created.id, paymentHash: created.paymentHash });
+  };
+
+  const amountText = state.kind === "ready" || state.kind === "paying" || state.kind === "pay_failed" ? formatCkb(state.amount) : null;
+
+  return (
+    <section className="card screen pay" aria-labelledby="pay-title">
+      <p className="eyebrow">Step 5 of 5 · Pay <span className="eyebrow-name">{name}</span></p>
+      <h2 id="pay-title" className="title">Pay for your song</h2>
+      {state.kind === "preparing" && <p className="body status"><Spinner />Getting an invoice from {name}…</p>}
+      {state.kind === "refused" && (
+        <>
+          <p className="error-text" role="alert">{state.message}</p>
+          <div className="actions">
+            {state.queueFull
+              ? <button type="button" className="btn btn-primary" onClick={() => onQueueFull(entry.url)}>Pick another provider</button>
+              : (
+                <>
+                  <button type="button" className="btn btn-primary" onClick={() => { setState({ kind: "preparing" }); setAttempt((a) => a + 1); }}>Try again</button>
+                  <button type="button" className="btn btn-ghost" onClick={onBack}>Pick another provider</button>
+                </>
+              )}
+          </div>
+        </>
+      )}
+      {amountText && (
+        <>
+          <div className="amount-block">
+            <span className="label">Amount, as read by your own node</span>
+            <span className="amount" data-testid="pay-amount">{amountText}</span>
+          </div>
+          <div className="held">
+            <p className="held-title">Your payment is held until your song is ready</p>
+            <p className="help">If the render fails, the payment returns to your channel. The key to your song is released only when {name} takes the payment.</p>
+          </div>
+          {state.kind === "pay_failed" && <p className="error-text" role="alert">{state.message}</p>}
+          {state.kind === "paying"
+            ? <p className="body status"><Spinner />{state.step}…</p>
+            : (
+              <div className="actions">
+                <button type="button" className="btn btn-primary btn-lg" onClick={() => void pay()}>{`Pay ${amountText}`}</button>
+                <button type="button" className="btn btn-ghost" onClick={onBack}>Back</button>
+              </div>
+            )}
+        </>
+      )}
+    </section>
+  );
+}

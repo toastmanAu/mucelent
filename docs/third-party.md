@@ -148,3 +148,18 @@ Installed from npm into `web/`, pinned exactly; not copied.
 | yaml | 2.9.1 | ISC | Editing fiber-js's default config (failsafe schema) for a browser node |
 
 fiber-js brings `async-mutex` (MIT) and `stream-browserify` (MIT); see the lock file.
+
+## Listener flow end-to-end tests (Task 16)
+
+Dev dependencies of `web/`, installed from npm; none of them is in the production bundle
+(`npm run build` greps `dist/` for the test-only node and fails if it is there).
+
+| Package | Version | Licence | Use |
+|---|---|---|---|
+| @playwright/test (dev) | 1.65.2 (pinned: Chromium revision 1255) | Apache-2.0 | E2E runner and the screenshots in `web/e2e/` |
+| hono (dev) | 5.0.1 | MIT | The in-process fake provider in `web/e2e/fakeProvider.ts` (same version as `site/`) |
+| @hono/node-server (dev) | 2.1.11 | MIT | Serves that fake on a random local port |
+| @types/node (dev) | 26.6.12 | MIT | Types for the e2e files only (`web/e2e/tsconfig.json`) |
+
+Playwright downloads its own Chromium build (BSD-3-Clause, with the usual Chromium third-party
+notices) into the user's cache; it is not part of the repository.
