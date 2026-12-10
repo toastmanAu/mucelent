@@ -311,6 +311,15 @@ funding tx `0x3f324acece338fbf18e492ed688a09fdafd3223675b8614fb2949b816d98c0d6` 
 listener on-chain 499.99999536 -> 299.99999072 CKB (200 CKB + 464 shannons fee). The I-5 payment above
 used that channel.
 
+## Chained faucet top-ups (M-11, 2026-12-11, live testnet)
+
+Two `/api/topup` calls 0.6 s apart through the running site (127.0.0.1:8480), to two fresh throwaway
+addresses with distinct node pubkeys, the second with `CF-Connecting-IP: 203.0.113.77` from loopback:
+`0xd1ecfeae942868dce27144889dd5532f05a0f035696df8c5170f68fc8f7e7ccc` and
+`0x9464b651e27d4d058ff02a3d4a0c151513cd89fc5860c024d773d9315875ac6c`, both committed in block 23,344,148,
+1,000 CKB each. The second spent the first's still-unconfirmed change (`0xd1ecfeae…:1`): CCC's client
+tracks its own sent transactions, so a chained send does not pick spent change. No code change.
+
 ## Known limits
 
 - Public hostnames (site, `a.`/`b.` provider APIs) are not set up yet (Step 2, waiting for approval):
