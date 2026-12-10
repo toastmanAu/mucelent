@@ -11,6 +11,7 @@ import { Draft } from "./Draft";
 import { Idea, draftErrorMessage } from "./Idea";
 import { DraftFailedError, DraftTimeoutError, OpenLimitError, ProviderBusyError, ProviderHttpError } from "../api/provider";
 import { createErrorMessage, Pay } from "./Pay";
+import { creditTable, Providers } from "./Providers";
 
 const FAST: Partial<NodeTiming> = { pollMs: 2, maxBackoffMs: 10, channelReadyTimeoutMs: 2_000, peerConnectTimeoutMs: 500 };
 const H = "0x" + "ab".repeat(32);
@@ -256,5 +257,17 @@ describe("invoice refusal copy", () => {
     const m = createErrorMessage(new OpenLimitError(), "Night Owl Studio");
     expect(m).toEqual({ ok: false, queueFull: false,
       message: "You already have unpaid invoices open with Night Owl Studio. Pay one, or wait about 10 minutes for them to lapse." });
+  });
+});
+
+describe("provider cards", () => {
+  it("show the credit table and say the payment is held, not taken, until the song is ready", () => {
+    render(<Providers entries={[entry]} kind="song" queueFull={new Set()} onChoose={() => {}} onBack={() => {}} />);
+    expect(screen.getByText("10 credits: song 3 · instrumental 2 · lyrics 1")).toBeTruthy();
+    expect(screen.getByText(/your payment is held until your song is ready/)).toBeTruthy();
+    expect(screen.queryByText(/only when your song is ready/)).toBeNull();
+  });
+  it("creditTable lists only the actions the provider prices, in a fixed order", () => {
+    expect(creditTable(5, { lyrics: 1, song: 4 })).toBe("5 credits: song 4 · lyrics 1");
   });
 });
