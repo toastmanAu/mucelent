@@ -1,0 +1,15 @@
+# Mucelent provider A, live on CKB testnet. Run by ops/systemd/mucelent-provider-a.service
+# (port 8500). The fnn RPC token, if any, comes from MUCELENT_FNN_TOKEN, never this file.
+id: provider-a
+name: "Night Owl Studio"
+# Base for audio URLs. Local for now; becomes the public provider hostname with the tunnel step.
+public_url: "http://127.0.0.1:8500"
+fnn_rpc_url: "http://127.0.0.1:8250"
+# Public wss multiaddr proven by Task 1 (Cloudflare Tunnel -> 127.0.0.1:8240 /ws).
+fnn_ws_addr: "/dns4/mucelent-a-ws.wyltekindustries.com/tcp/443/wss/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw"
+price_shannons: 2000000000        # 20 CKB per paid request
+kinds: [song]
+broker_url: "http://127.0.0.1:8300"
+data_dir: "/home/phill/.local/share/mucelent/provider-a"
+site_origin: "https://mucelent.wyltekindustries.com"
+extra_origins: ["http://127.0.0.1:8480"]

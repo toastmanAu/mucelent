@@ -1,0 +1,15 @@
+[Unit]
+Description=Mucelent provider-b API (127.0.0.1:8501)
+After=mucelent-fnn-b.service mucelent-broker.service
+Wants=mucelent-fnn-b.service mucelent-broker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/phill/mucelent/provider
+ExecStart=/home/phill/mucelent/provider/.venv/bin/mucelent-provider /home/phill/mucelent/ops/providers/b.yaml --host 127.0.0.1 --port 8501
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

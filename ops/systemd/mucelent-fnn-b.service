@@ -1,0 +1,17 @@
+[Unit]
+Description=Mucelent provider-b Fiber node (fnn, CKB testnet)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/home/phill/mucelent/ops/fnn/exec.sh provider-b
+StandardOutput=append:/home/phill/.local/share/mucelent/fnn/provider-b/log/fnn.log
+StandardError=inherit
+Restart=always
+RestartSec=5
+# fnn flushes its store on SIGTERM; give it time before SIGKILL.
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target

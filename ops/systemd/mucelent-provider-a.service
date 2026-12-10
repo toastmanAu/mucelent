@@ -1,0 +1,15 @@
+[Unit]
+Description=Mucelent provider-a API (127.0.0.1:8500)
+After=mucelent-fnn-a.service mucelent-broker.service
+Wants=mucelent-fnn-a.service mucelent-broker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/phill/mucelent/provider
+ExecStart=/home/phill/mucelent/provider/.venv/bin/mucelent-provider /home/phill/mucelent/ops/providers/a.yaml --host 127.0.0.1 --port 8500
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

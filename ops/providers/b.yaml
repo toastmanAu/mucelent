@@ -1,0 +1,16 @@
+# Mucelent provider B, live on CKB testnet. Run by ops/systemd/mucelent-provider-b.service
+# (port 8501). The fnn RPC token, if any, comes from MUCELENT_FNN_TOKEN, never this file.
+id: provider-b
+name: "Loop Garage"
+# Base for audio URLs. Local for now; becomes the public provider hostname with the tunnel step.
+public_url: "http://127.0.0.1:8501"
+fnn_rpc_url: "http://127.0.0.1:8251"
+# Public wss multiaddr proven by Task 1 (Cloudflare Tunnel -> 127.0.0.1:8241 /ws).
+fnn_ws_addr: "/dns4/mucelent-b-ws.wyltekindustries.com/tcp/443/wss/p2p/QmVoapQQKW61cV55v58JbGV5iv1FXr7z3T1bifozLWw5SZ"
+price_shannons: 1200000000        # 12 CKB per paid request
+kinds: [instrumental, song]
+costs: {song: 4}
+broker_url: "http://127.0.0.1:8300"
+data_dir: "/home/phill/.local/share/mucelent/provider-b"
+site_origin: "https://mucelent.wyltekindustries.com"
+extra_origins: ["http://127.0.0.1:8480"]

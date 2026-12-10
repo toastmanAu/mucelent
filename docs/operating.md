@@ -1,0 +1,153 @@
+# Operating Mucelent (driveThree, CKB testnet)
+
+Everything runs as **systemd user units** on driveThree (RX 7900 XTX), testnet only.
+
+## One-time host setup
+
+```bash
+loginctl enable-linger phill          # user units run at boot without a login (already Linger=yes)
+loginctl show-user phill -p Linger    # -> Linger=yes
+ln -sf /home/phill/mucelent/ops/systemd/mucelent-*.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now mucelent-fnn-a mucelent-fnn-b mucelent-broker \
+  mucelent-provider-a mucelent-provider-b mucelent-site mucelent-cloudflared
+(cd /home/phill/mucelent/web && npm run build)   # the site serves web/dist; rebuild after web changes
+```
+
+The unit files live in `ops/systemd/` and are symlinked into `~/.config/systemd/user/`, so an edit
+in the repo only needs `systemctl --user daemon-reload` plus a restart of that unit.
+
+## Units and ports
+
+| unit | what | listens | reachable from outside? |
+|---|---|---|---|
+| `mucelent-fnn-a` | provider-a Fiber node (`ops/fnn/exec.sh provider-a`) | P2P tcp+ws `0.0.0.0:8240`, RPC `127.0.0.1:8250` | P2P only; ws via tunnel `mucelent-a-ws` |
+| `mucelent-fnn-b` | provider-b Fiber node | P2P `0.0.0.0:8241`, RPC `127.0.0.1:8251` | P2P only; ws via tunnel `mucelent-b-ws` |
+| `mucelent-broker` | single-GPU broker, real backends (Ollama `qwen4:35b-a3b-q4_K_M`, YuE2, Stable Audio 3) | `127.0.0.1:8300` | no |
+| `mucelent-provider-a` | "Night Owl Studio", 20 CKB, `[song]` (`ops/providers/a.yaml`) | `127.0.0.1:8500` | not yet (Step 2) |
+| `mucelent-provider-b` | "Loop Garage", 12 CKB, `[instrumental, song]`, song costs 4 (`ops/providers/b.yaml`) | `127.0.0.1:8501` | not yet (Step 2) |
+| `mucelent-site` | web app + `/api/providers` + `/api/topup` faucet | `127.0.0.1:8480` | not yet (Step 2) |
+| `mucelent-cloudflared` | tunnel `25e3e197…`, config `ops/cloudflared/mucelent.yml` | outbound only | serves `mucelent-a-ws` / `mucelent-b-ws` |
+
+Ordering: provider-X `Wants`/`After` fnn-X and the broker. All units: `Restart=always`, `RestartSec=5`.
+
+Not ours, never touch: the fnn on 8230/8231, `~/.cloudflared/config.yml` and the other cloudflared
+tunnels (`pool`, `eaglesong-webminer`).
+
+Secrets and state (never in the repo):
+- faucet key: `~/.local/share/mucelent/faucet.env` (0600, `FAUCET_PRIVKEY=…`), loaded only by
+  `mucelent-site` through `EnvironmentFile=`. Never cat it.
+- fnn wallet password: `~/.local/share/mucelent/fnn/<name>/password` (read by `ops/fnn/exec.sh`).
+- fnn data (keys, channels, store): `~/.local/share/mucelent/fnn/<name>`.
+- provider state: `~/.local/share/mucelent/provider-{a,b}/` (SQLite + audio).
+- broker work dir: `~/.local/share/mucelent/broker/`.
+- faucet limits DB: `~/.local/share/mucelent/site/limits.sqlite`.
+
+## Start, stop, inspect
+
+```bash
+U="mucelent-fnn-a mucelent-fnn-b mucelent-broker mucelent-provider-a mucelent-provider-b mucelent-site mucelent-cloudflared"
+systemctl --user status $U --no-pager          # overview
+systemctl --user is-active $U; systemctl --user is-enabled $U
+systemctl --user restart mucelent-provider-a   # one unit
+systemctl --user stop $U; systemctl --user start $U
+journalctl --user -u mucelent-broker -f        # broker / provider / site logs go to the journal
+tail -f ~/.local/share/mucelent/fnn/provider-a/log/fnn.log   # fnn logs (appended, as before)
+tail -f ~/.local/share/mucelent/cloudflared.log               # tunnel log
+
+curl -s http://127.0.0.1:8480/api/providers    # both providers, "online": true
+curl -s http://127.0.0.1:8500/info             # provider-a
+curl -s -X POST -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"list_channels","params":[{}]}' http://127.0.0.1:8250
+```
+
+Never stop processes with `pkill -f` (it matches the caller's own command line); stop the unit.
+
+## Live run driver
+
+`scripts/live/drive.mjs` drives the real web app in headless Chromium with a persistent profile
+(`~/.local/share/mucelent/live-browser`: one browser Fiber node and its wallet):
+
+```bash
+node scripts/live/drive.mjs full    # idea -> draft -> provider -> top-up -> channel -> pay -> unlock -> New version
+node scripts/live/drive.mjs drill   # pay, stop the broker mid-render, expect the refund copy, restart, new request
+```
+
+Screenshots and the browser console go to `/data/mucelent/samples/live/` (not committed).
+
+## Live run (2026-12-10/11, local site, CKB testnet)
+
+Versions: `fnn Fiber v0.11.0-rc2 (b6f722f 2026-12-02)`; `@nervosnetwork/fiber-js` 0.11.0-rc2 (the browser
+node logs the same git version `b6f722f`). Browser: Playwright headless Chromium, fresh profile
+`~/.local/share/mucelent/live-browser` (empty wallet), site at `http://127.0.0.1:8480`, provider API at
+localhost, browser node -> provider-a over the public `wss://mucelent-a-ws.wyltekindustries.com` (the
+provider advertises only that address; while the drill ran, provider-a's `list_peers` showed the browser
+peer on a `/ws` address with a public source IP, i.e. through the Cloudflare tunnel).
+
+| what | value |
+|---|---|
+| browser node pubkey | `037f501f105fab430e315e286ef09c7ac9165df9dad1d683d24c50f8ece282ac92` |
+| top-up tx (1,000 CKB, real faucet via `/api/topup`) | `0x534a81e45b1eec2af448d742be4c4827d04c32f17dfe4fd9b4edf1554f749dee` (committed, block 23,343,235) |
+| channel id (500 CKB, browser -> provider-a) | `0xda4259780abea676359a905e09542f1b6562b44bdd345d149bfcafec6b44e7ab` |
+| funding tx | `0x0af52d93f17e536c006e4c9a9ec570a30b19b0f591bde4fd55fb705ad81f7cb4` (outpoint index 0, committed, block 23,343,239) |
+| payment hash (20 CKB hold invoice) | `0xdf22d56eac918f084aacfb2a0cd2dfe9351baa6d6a30c3ac2c3831103baab265` (provider invoice `Paid`) |
+
+Timings (driver clock, one run, Ollama model warm from an aborted first attempt):
+
+| step | time |
+|---|---:|
+| idea -> draft written (real qwen4 via broker) | 12 s |
+| choose Night Owl Studio -> browser node started | 2 s |
+| "Top me up" -> faucet tx broadcast (`{txHash}` returned) | 1.1 s |
+| broadcast -> funds seen, channel open starts by itself | 16 s |
+| channel opening -> ChannelReady / pay screen | 108 s |
+| "Pay 20 CKB" -> "Rendering your song" | 2 s |
+| pay -> Unlocked (YuE2 90 s song, settle, K read, decrypt) | 118 s |
+| "New version" (3 credits, 10 -> 7) -> iteration audio | 93 s |
+| **idea -> unlocked** | **259 s** |
+
+Screenshots: `/data/mucelent/samples/live/full-*.png` (not committed).
+
+## Failure drill (broker stopped mid-render)
+
+`node scripts/live/drive.mjs drill`: pay a second request, `systemctl --user stop mucelent-broker` 30 s into
+the render, expect "Render failed — your payment was returned", start the broker, check a new request.
+
+**Before the fix (finding):** the provider did **not** cancel. It logged a full traceback every loop tick
+(`BrokerError: broker GET /jobs/… failed: All connection attempts failed`), the invoice stayed `Received`
+and the listener sat on "Rendering your song" for the whole 5 min the broker was down. When the broker
+came back the lost job was resubmitted and the song unlocked 7.5 min after payment (payment hash
+`0x8297ce391473f2d8dbed153d5701d27b1dd616dbae20b63ef48932e43208df72`, settled). A new request then
+worked end to end (`0x10d832018c90f6ade73b6689b2bc5a6169e04fc7eb5c20c334a87120644e6720`, settled).
+
+**Fix:** commit "fix: provider cancels a paid render when the broker stays unreachable"
+(`BROKER_LOSS_S = 60`). Shorter outages (a systemd restart) still resubmit.
+
+**After the fix:** broker stopped at +55 s; the provider cancelled the invoice and the browser showed the
+refund copy **62 s** later. Payment hash `0xfda97ae50e8b92506c3422392f13ad2886403192a7c466a6a5a9d8f89f263e36`,
+provider invoice `Cancelled`, no TLC left on the channel (provider 60 / browser 340 CKB = exactly the three
+settled 20 CKB payments). Broker started again: a real draft went through it 17 s later and both providers
+listed online. Screenshots `drill-*.png`; the pre-fix run is in `drill1-before-fix/`.
+
+## Reboot check
+
+`systemctl --user is-enabled` reports all seven units `enabled`; Linger is on. Stopping and starting all
+seven: every unit `active`, `GET /api/providers` returned both providers online within seconds, RPC ports
+back on 127.0.0.1 a few seconds later, the tunnel re-registered. Only 8240/8241 (fnn P2P) listen on
+0.0.0.0; RPC, broker, providers and site are 127.0.0.1-only.
+
+## Known limits
+
+- Public hostnames (site, `a.`/`b.` provider APIs) are not set up yet (Step 2, waiting for approval):
+  `public_url` is `http://127.0.0.1:850x` and `site/providers.json` lists localhost, so the app only works
+  from this machine today. The phone-over-mobile-data run is still to do.
+- With the broker down for less than 60 s a render is resubmitted, so the listener waits for a second
+  full render. Down longer, the payment is returned.
+- The provider journal is noisy: httpx logs every broker poll at INFO (drafts poll every 0.5 s).
+- fnn and cloudflared log to their files (`append:`), not the journal.
+- The site unit pins `/home/phill/.nvm/versions/node/v22.22.0/bin/node`; a node upgrade needs the unit edited.
+- `web/dist` is not rebuilt by any unit: run `npm run build` in `web/` after web changes.
+- Provider render jobs live in memory; a provider restart re-renders anything in flight.
+- A browser draft aborted before the fix still used up one of the session's three free drafts.
+- The 500 CKB channel showed the provider side at 0 CKB local balance after opening (browser 400),
+  although the fnn config auto-accepts with a 100 CKB contribution; not investigated.

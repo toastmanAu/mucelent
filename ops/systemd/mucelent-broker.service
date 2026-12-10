@@ -1,0 +1,20 @@
+[Unit]
+Description=Mucelent single-GPU broker (127.0.0.1:8300, real backends: Ollama text, YuE2, Stable Audio 3)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/phill/mucelent/broker
+ExecStart=/home/phill/mucelent/broker/.venv/bin/mucelent-broker --host 127.0.0.1 --port 8300
+Environment=PYTHONUNBUFFERED=1
+Environment=MUCELENT_TEXT_MODEL=qwen4:35b-a3b-q4_K_M
+Environment=MUCELENT_VENV_ROOT=/data/mucelent/venvs
+# Runner subprocesses (YuE2/SA3) belong to this unit: stopping it stops a render.
+KillMode=control-group
+TimeoutStopSec=30
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

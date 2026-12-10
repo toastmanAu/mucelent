@@ -1,0 +1,174 @@
+// Live testnet driver for the real Mucelent web app (Task 17). Headless Chromium, persistent
+// profile = one browser Fiber node with its own wallet.
+//   node scripts/live/drive.mjs full   idea -> draft -> provider -> wallet/top-up -> channel -> pay -> unlock -> one iteration
+//   node scripts/live/drive.mjs drill  pay a second request, stop mucelent-broker mid-render, expect the refund copy,
+//                                      start the broker again, then one more request must unlock
+// Env: SITE_URL (default http://127.0.0.1:8480), PROFILE, OUT (screenshots + console log), PROVIDER (button name).
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync } from "node:fs";
+import os from "node:os";
+import { chromium } from "../../web/node_modules/playwright/index.mjs";
+
+const mode = process.argv[2] ?? "full";
+const SITE = process.env.SITE_URL ?? "http://127.0.0.1:8480";
+const PROFILE = process.env.PROFILE ?? `${os.homedir()}/.local/share/mucelent/live-browser`;
+const OUT = process.env.OUT ?? "/data/mucelent/samples/live";
+const PROVIDER = process.env.PROVIDER ?? "Night Owl Studio";
+mkdirSync(OUT, { recursive: true });
+const t0 = Date.now();
+const stamp = () => ((Date.now() - t0) / 1000).toFixed(1).padStart(7);
+const log = (m) => console.log(`${new Date().toISOString()} +${stamp()}s ${m}`);
+const consoleLog = `${OUT}/console-${mode}.log`;
+
+const ctx = await chromium.launchPersistentContext(PROFILE, { headless: true, viewport: { width: 430, height: 932 } });
+const page = ctx.pages()[0] ?? (await ctx.newPage());
+page.on("console", (m) => appendFileSync(consoleLog, `${new Date().toISOString()} [${m.type()}] ${m.text()}\n`));
+page.on("pageerror", (e) => appendFileSync(consoleLog, `${new Date().toISOString()} [pageerror] ${e.message}\n`));
+let shot = 0;
+const snap = async (name) => {
+  const f = `${OUT}/${mode}-${String(++shot).padStart(2, "0")}-${name}.png`;
+  await page.screenshot({ path: f, fullPage: true });
+  log(`screenshot ${f}`);
+};
+const visible = (loc) => loc.first().isVisible().catch(() => false);
+const title = async () => (await page.locator("h1, h2").allInnerTexts().catch(() => [])).join(" | ");
+
+async function until(label, pred, timeoutMs) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (await pred()) return log(`${label}`);
+    await page.waitForTimeout(1000);
+  }
+  await snap(`timeout-${label.replace(/\W+/g, "-")}`);
+  throw new Error(`timeout waiting for: ${label} (title: ${await title()})`);
+}
+
+async function ideaToProvider(idea) {
+  await until("idea screen", () => visible(page.getByLabel("Your idea")), 60_000);
+  await page.getByLabel("Your idea").fill(idea);
+  await snap("idea");
+  log("click Write the draft");
+  await page.getByRole("button", { name: "Write the draft" }).click();
+  await until("draft written", async () => ((await page.getByRole("textbox", { name: "Lyrics" }).inputValue().catch(() => "")) || "").length > 20, 300_000);
+  await snap("draft");
+  await page.getByRole("button", { name: "Choose a provider" }).click();
+  await until("provider list", () => visible(page.getByRole("button", { name: `Choose ${PROVIDER}` })), 60_000);
+  await snap("providers");
+  await page.getByRole("button", { name: `Choose ${PROVIDER}` }).click();
+}
+
+async function walletToPay() {
+  let last = "";
+  let toppedUp = false;
+  let opened = false;
+  const end = Date.now() + 20 * 60_000;
+  while (Date.now() < end) {
+    const t = await title();
+    if (t !== last) {
+      log(`wallet: ${t}`);
+      last = t;
+      await snap(`wallet-${t.split("|").pop().trim().replace(/\W+/g, "-").slice(0, 40)}`);
+    }
+    if (await visible(page.getByRole("button", { name: /^Pay \d+ CKB$/ }))) return log("pay screen");
+    if (/Something got stuck|can't be paid/.test(t)) throw new Error(`wallet error: ${await page.locator("[role=alert]").allInnerTexts()}`);
+    if (!toppedUp && (await visible(page.getByRole("button", { name: "Top me up" })))) {
+      toppedUp = true;
+      log("click Top me up (real faucet)");
+      await page.getByRole("button", { name: "Top me up" }).click();
+    }
+    if (!opened && (await visible(page.getByRole("button", { name: "Open channel" })))) {
+      opened = true;
+      log("click Open channel");
+      await page.getByRole("button", { name: "Open channel" }).click();
+    }
+    if (await visible(page.getByRole("button", { name: "Check my balance" }))) {
+      throw new Error(`top-up problem: ${await page.locator(".warn").allInnerTexts()}`);
+    }
+    await page.waitForTimeout(1000);
+  }
+  throw new Error("wallet did not reach the pay screen in 20 min");
+}
+
+async function payAndRender({ expectUnlock = true } = {}) {
+  const pay = page.getByRole("button", { name: /^Pay \d+ CKB$/ });
+  log(`click ${await pay.innerText()}`);
+  await pay.click();
+  await until("rendering", () => visible(page.getByRole("heading", { name: "Rendering your song" })), 120_000);
+  await snap("rendering");
+  if (!expectUnlock) return;
+  await until("preview playable or unlocked", async () =>
+    (await page.getByTestId("preview-audio").getAttribute("src", { timeout: 500 }).then((s) => !!s?.startsWith("blob:")).catch(() => false)) ||
+    (await visible(page.getByRole("heading", { name: "Unlocked" }))), 15 * 60_000);
+  await snap("preview");
+  await until("unlocked", () => visible(page.getByRole("heading", { name: "Unlocked" })), 5 * 60_000);
+  await until("full audio", () => page.getByTestId("full-audio").getAttribute("src", { timeout: 500 }).then((s) => !!s?.startsWith("blob:")).catch(() => false), 120_000);
+  await snap("unlocked");
+}
+
+async function iterate() {
+  log("click New version");
+  await page.getByRole("button", { name: /^New version/ }).click();
+  await until("7 credits left", () => visible(page.getByText("7 credits left")), 120_000);
+  await until("iteration 1 audio", () => page.getByTestId("iteration-1-audio").getAttribute("src", { timeout: 500 }).then((s) => !!s?.startsWith("blob:")).catch(() => false), 15 * 60_000);
+  await snap("iteration");
+}
+
+const systemctl = (verb, unit) => {
+  log(`systemctl --user ${verb} ${unit}`);
+  execFileSync("systemctl", ["--user", verb, unit], { stdio: "inherit" });
+};
+
+try {
+  await page.goto(SITE);
+  if (mode === "full") {
+    await ideaToProvider("a night owl fixing an old radio at 3am while the city sleeps");
+    await walletToPay();
+    await snap("pay");
+    await payAndRender();
+    await iterate();
+  } else if (mode === "drill") {
+    await ideaToProvider("a lighthouse keeper who forgets the light one stormy night");
+    await walletToPay();
+    await payAndRender({ expectUnlock: false });
+    // Let the render get going on the GPU, then take the broker away.
+    await page.waitForTimeout(Number(process.env.DRILL_DELAY_S ?? 30) * 1000);
+    systemctl("stop", "mucelent-broker");
+    const refunded = () => visible(page.getByText("Render failed — your payment was returned"));
+    const waitS = Number(process.env.DRILL_REFUND_WAIT_S ?? 300);
+    let sawRefund = false;
+    try {
+      await until("refunded copy", refunded, waitS * 1000);
+      sawRefund = true;
+      await snap("refunded");
+    } catch {
+      log(`NO REFUND within ${waitS}s of stopping the broker (title: ${await title()})`);
+    }
+    systemctl("start", "mucelent-broker");
+    if (!sawRefund) {
+      // Record what the stranded request does once the broker is back.
+      await until("stranded request resolves (refund or unlock)", async () =>
+        (await refunded()) || (await visible(page.getByRole("heading", { name: "Unlocked" }))), 15 * 60_000);
+      log(`stranded request ended as: ${await title()}`);
+      await snap("stranded-outcome");
+    }
+    await page.waitForTimeout(5000);
+    await page.goto(SITE);
+    await ideaToProvider("a tram that keeps running after the last stop");
+    if (process.env.DRILL_RECOVERY === "draft") {
+      // Lighter recovery check (no second payment): a real draft through the restarted broker
+      // and the provider listed as choosable again.
+      log("recovery: draft through the restarted broker works, provider choosable");
+      await snap("recovered");
+    } else {
+      await walletToPay();
+      await payAndRender();
+    }
+  }
+  log("DONE");
+} catch (e) {
+  log(`FAILED: ${e.message}`);
+  await snap("failure").catch(() => {});
+  process.exitCode = 1;
+} finally {
+  await ctx.close();
+}

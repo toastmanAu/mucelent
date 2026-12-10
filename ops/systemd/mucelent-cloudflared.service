@@ -1,0 +1,16 @@
+[Unit]
+Description=Mucelent Cloudflare Tunnel (mucelent-a-ws / mucelent-b-ws -> fnn ws 8240/8241)
+After=network-online.target mucelent-fnn-a.service mucelent-fnn-b.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Always an explicit --config: ~/.cloudflared/config.yml belongs to another project.
+ExecStart=/home/phill/bin/cloudflared --config /home/phill/mucelent/ops/cloudflared/mucelent.yml --no-autoupdate tunnel run 25e3e197-2510-4caa-9061-e54b042f66e5
+StandardOutput=append:/home/phill/.local/share/mucelent/cloudflared.log
+StandardError=inherit
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

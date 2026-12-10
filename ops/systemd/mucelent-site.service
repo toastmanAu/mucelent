@@ -1,0 +1,24 @@
+[Unit]
+Description=Mucelent site: web app, provider list, testnet faucet (127.0.0.1:8480)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/phill/mucelent/site
+# FAUCET_PRIVKEY lives only in this 0600 file, outside the repo.
+EnvironmentFile=/home/phill/.local/share/mucelent/faucet.env
+Environment=HOST=127.0.0.1
+Environment=PORT=8480
+Environment=LIMITS_DB=/home/phill/.local/share/mucelent/site/limits.sqlite
+Environment=WEB_DIST=/home/phill/mucelent/web/dist
+Environment=PROVIDERS_FILE=/home/phill/mucelent/site/providers.json
+ExecStartPre=/usr/bin/mkdir -p /home/phill/.local/share/mucelent/site
+ExecStart=/home/phill/.nvm/versions/node/v22.22.0/bin/node /home/phill/mucelent/site/node_modules/tsx/dist/cli.mjs src/main.ts
+# tsx exits 143 on SIGTERM; that is a clean stop, not a failure.
+SuccessExitStatus=143
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
