@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Mucelent Fiber spike</title>
+<style>body{font:14px monospace;max-width:900px;margin:1em auto}input{width:100%}pre{background:#111;color:#9f9;padding:.5em;white-space:pre-wrap;word-break:break-all}button{margin:.3em .3em .3em 0}</style></head>
+<body>
+<h3>Mucelent Fiber spike (fnn v0.11.0-rc2 / fiber-js)</h3>
+<div>status: <b id="status">starting…</b></div>
+<div>CKB address: <b id="addr">-</b></div>
+<div>balance: <b id="bal">-</b> <button id="refresh">refresh</button></div>
+<div>pubkey: <span id="pub">-</span></div>
+<hr>
+<label>peer multiaddr (e.g. /ip4/127.0.0.1/tcp/8240/ws/p2p/Qm…)<input id="peer"></label>
+<label>channel funding (CKB) <input id="amt" value="500" style="width:6em"></label>
+<button id="open">open channel</button> <button id="channels">list channels</button> <button id="peers">list peers</button>
+<hr>
+<label>invoice string<input id="inv"></label>
+<button id="pay">pay invoice</button>
+<label>payment hash<input id="hash"></label>
+<button id="getpay">get_payment</button> <button id="wipe">wipe keys + db</button>
+<pre id="out"></pre>
+<script type="module" src="./spike.ts"></script>
+</body></html>

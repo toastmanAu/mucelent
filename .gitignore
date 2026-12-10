@@ -5,3 +5,5 @@ node_modules/
 *.env
 .env*
 .superpowers/
+scripts/spike/.spike-secrets.json
+scripts/spike/dist/
