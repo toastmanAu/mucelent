@@ -157,7 +157,7 @@ async def test_drafts_free_then_429_after_three(env):
     assert (await env.client.post("/drafts", json=body | {"session": "sess-2"})).status_code == 200
     assert env.rpc.created == []
     assert [k for k, _ in env.broker.submitted] == ["lyrics"] * 4
-    assert env.broker.submitted[0][1] == {"idea": "rain", "kind": "song"}
+    assert env.broker.submitted[0][1] == {"idea": "rain", "kind": "song", "seconds": service.SONG_SECONDS}
 
 
 async def test_draft_times_out_with_504(env, monkeypatch):
@@ -386,7 +386,7 @@ async def test_iteration_spends_credits_and_returns_plain_audio(env):
     assert r.json() == {"n": 2, "credits_left": 7}
     assert env.broker.submitted[-1] == ("lyrics", {
         "idea": "a song about rain", "kind": "song", "previous_lyrics": "[verse]\nrain",
-        "instruction": "more rain"})
+        "instruction": "more rain", "seconds": service.SONG_SECONDS})
     await env.svc.tick()
     it2 = (await env.client.get(f"/requests/{rid}")).json()["iterations"][2]
     assert (it2["lyrics"], it2["style"]) == (env.broker.lyrics_result["lyrics"],

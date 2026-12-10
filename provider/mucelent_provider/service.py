@@ -452,7 +452,10 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
         if not svc.take_draft(body.session):
             return _reason(429, "draft_limit")
         try:
-            job = await broker.submit("lyrics", {"idea": body.idea, "kind": body.kind})
+            params = {"idea": body.idea, "kind": body.kind}
+            if body.kind == "song":
+                params["seconds"] = SONG_SECONDS
+            job = await broker.submit("lyrics", params)
             deadline = time.monotonic() + DRAFT_TIMEOUT_S
             while True:
                 st = await broker.status(job)
@@ -523,6 +526,8 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
         style = base_style if body.style is None else body.style
         if body.action == "lyrics":
             kind, params = "lyrics", {"idea": r.idea, "kind": r.kind, "previous_lyrics": lyrics}
+            if r.kind == "song":
+                params["seconds"] = SONG_SECONDS
             if body.instruction:
                 params["instruction"] = body.instruction
         else:

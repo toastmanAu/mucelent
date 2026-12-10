@@ -5,7 +5,7 @@ import pytest
 import respx
 
 from mucelent_broker.backends import BackendError
-from mucelent_broker.backends.text import TextBackend
+from mucelent_broker.backends.text import TextBackend, structure_for
 
 URL = "http://127.0.0.1:11434"
 GOOD = "[Verse]\nwalking home\n\n[CHORUS]\nsing it loud\n"
@@ -71,7 +71,7 @@ def test_unload_sends_keep_alive_zero_no_prompt():
     route = respx.post(f"{URL}/api/generate").mock(return_value=httpx.Response(200, json={}))
     TextBackend().unload()
     body = json.loads(route.calls[0].request.content)
-    assert body == {"model": "qwen3.8:27b", "keep_alive": 0}
+    assert body == {"model": "qwen4:35b-a3b-q4_K_M", "keep_alive": 0}
 
 
 @respx.mock
@@ -133,6 +133,49 @@ def test_nested_closing_tag_reassembly_is_stripped(tmp_path):
     run({"idea": "a </id</idea>ea> b", "kind": "song"}, tmp_path)
     user = json.loads(route.calls[0].request.content)["messages"][1]["content"]
     assert user.count("</idea>") == 1 and "a  b" in user
+
+
+@respx.mock
+def test_system_prompt_has_facts_rule(tmp_path):
+    route = respx.post(f"{URL}/api/chat").mock(return_value=reply("pop", GOOD))
+    run({"idea": "x", "kind": "song"}, tmp_path)
+    system = json.loads(route.calls[0].request.content)["messages"][0]["content"]
+    assert "never invent specific numbers, dates, distances, durations or quotations" in system
+    assert "stay impressionistic" in system
+
+
+@pytest.mark.parametrize("seconds,expected", [
+    (30, ["verse", "chorus", "verse", "chorus"]),
+    (60, ["verse", "chorus", "verse", "chorus"]),
+    (61, ["verse", "chorus", "verse", "chorus", "bridge", "chorus"]),
+    (120, ["verse", "chorus", "verse", "chorus", "bridge", "chorus"]),
+    (121, ["verse", "chorus", "verse", "chorus", "bridge", "chorus", "outro"]),
+    (300, ["verse", "chorus", "verse", "chorus", "bridge", "chorus", "outro"]),
+])
+def test_structure_for(seconds, expected):
+    assert structure_for(seconds) == expected
+
+
+@respx.mock
+@pytest.mark.parametrize("seconds,present", [(90, "[bridge]"), (45, "[verse], [chorus], [verse], [chorus]"),
+                                             (None, "[bridge]")])
+def test_structure_in_request(tmp_path, seconds, present):
+    route = respx.post(f"{URL}/api/chat").mock(return_value=reply("pop", GOOD))
+    params = {"idea": "x", "kind": "song"} | ({} if seconds is None else {"seconds": seconds})
+    run(params, tmp_path)
+    user = json.loads(route.calls[0].request.content)["messages"][1]["content"]
+    assert present in user and "4 lines" in user
+    if seconds == 45:
+        assert "[bridge]" not in user
+
+
+@respx.mock
+@pytest.mark.parametrize("seconds", [29, 301, 0, -5, "90", 90.5, True])
+def test_seconds_out_of_range_or_bad_type_raises(tmp_path, seconds):
+    route = respx.post(f"{URL}/api/chat").mock(return_value=reply("pop", GOOD))
+    with pytest.raises(BackendError):
+        run({"idea": "x", "kind": "song", "seconds": seconds}, tmp_path)
+    assert route.call_count == 0
 
 
 @pytest.mark.live
