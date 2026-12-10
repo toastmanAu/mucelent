@@ -219,7 +219,9 @@ site/node_modules/.bin/tsx scripts/register-provider.ts --provider-url http://12
 
 The record comes from the provider's `/info` (`id`, `fnn_pubkey`; the url from `/info.public_url`
 or `/info.url` if present, else `--provider-url`). Re-running consumes the signer's existing
-MUCPROV1 cell with the same id, so it replaces instead of piling up. Fee rate 1200 shannons/KB; a
+MUCPROV1 cell with the same id, so it replaces instead of piling up. Which cells to consume comes
+from the indexer, so the guard re-reads each one from its proven source tx and refuses unless that
+data is a MUCPROV1 record for the same id. Fee rate 1200 shannons/KB; a
 pre-broadcast guard re-reads every input from its source tx (hash must match the out point) and
 refuses a fee of 0.01 CKB or more.
 
@@ -230,10 +232,14 @@ start). For each lock the site runs one exact-lock indexer `get_cells` with `fil
 prefix `0x4d554350524f5631` (`output_data_filter_mode: "prefix"`), newest first, at most 10
 pages per lock, never resending the terminal `"0x"` cursor. Cells not under the searched lock and
 malformed cells are skipped; on a duplicate id the newest block wins, across locks too. Each entry
-carries `registry: {id, lock_hash, block_number}` so it is visible who registered it. The result
-is cached 60 s. If the registry read fails, `/api/providers` answers from `providers.json` (that
-failure is also cached 60 s). A registry that answers with no cells is a success and lists
-nothing. `REGISTRY_ALLOW_LOOPBACK=1` is for local runs only. The production unit stays on
+carries `registry: {id, lock_hash, block_number}` so it is visible who registered it. One
+registry read (all indexer pages plus the DNS pre-checks) has an overall 8 s deadline. A good
+read is cached 60 s, then served stale while a single background refresh runs, so a slow indexer
+never stalls `/api/providers`. If the read fails or times out, `/api/providers` answers from
+`providers.json` (also for 60 s). If the registry yields no usable entry (none registered, none
+with a fetchable url, or every online one dropped by the pubkey check), `providers.json` answers
+too and one log line says why: `providers.json` is the trusted source, so falling back costs no
+trust and avoids a silently empty site. `REGISTRY_ALLOW_LOOPBACK=1` is for local runs only. The production unit stays on
 `providers.json`. For the two demo providers (their fnn `default_funding_lock_script`):
 
 ```bash
@@ -265,7 +271,8 @@ The site does not trust the registry more than `providers.json`:
 - **SSRF:** a registry url can point anywhere, including this host's internal services. With
   `REGISTRY=1` only http(s) urls are fetched, and a url whose host is (or resolves to) a
   loopback, private (10/8, 172.16/12, 192.168/16, 100.64/10 incl. the tailnet), link-local
-  (169.254/16 incl. cloud metadata, fe80::/10), ULA, multicast or unspecified address is refused.
+  (169.254/16 incl. cloud metadata, fe80::/10), ULA, IPv4-compatible (`::/96`), multicast or
+  unspecified address is refused.
   Loopback is allowed only with `REGISTRY_ALLOW_LOOPBACK=1`. The address is pinned at connect
   time: registry `/info` fetches go through an undici `Agent` whose `connect.lookup` resolves the
   name itself and refuses the socket unless every address passes the same check, so a

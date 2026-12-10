@@ -15,6 +15,8 @@ export const REGISTRY_PAGE_SIZE = 100;
 /** At most this many registry entries get their `/info` polled. */
 export const MAX_REGISTRY_ENTRIES = 20;
 export const REGISTRY_CACHE_MS = 60_000;
+/** Overall deadline for one registry read (indexer pages + DNS pre-checks). */
+export const REGISTRY_DEADLINE_MS = 8_000;
 
 /** At most this many registrant locks are searched (one exact get_cells search each). */
 export const MAX_REGISTRY_LOCKS = 20;
@@ -239,7 +241,7 @@ for (const [net, prefix] of [
   ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4],
 ] as const) PRIVATE.addSubnet(net, prefix, "ipv4");
 for (const [net, prefix] of [
-  ["::", 128], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8], ["64:ff9b::", 96],
+  ["::", 96], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8], ["64:ff9b::", 96],
 ] as const) PRIVATE.addSubnet(net, prefix, "ipv6");
 const LOOPBACK = new BlockList();
 LOOPBACK.addSubnet("127.0.0.0", 8, "ipv4");
@@ -342,16 +344,32 @@ export interface RegistryDirectoryOpts {
   /** Registrant locks to search (REGISTRY_LOCKS). */
   locks?: readonly RegistryLock[];
   fetchRegistry?: () => Promise<RegistryEntry[]>;
+  /** Overall deadline for one registry read; default 8 s. */
+  deadlineMs?: number;
 }
 
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`registry read exceeded ${ms} ms`)), ms);
+  });
+  return Promise.race([work, expired]).finally(() => clearTimeout(timer));
+}
+
+type DirectoryState =
+  | { at: number; kind: "good"; entries: RegistryEntry[]; registered: number; dir: ProviderDirectory; emptyLogged: boolean }
+  | { at: number; kind: "fallback" };
+
 /**
- * `/api/providers` from the chain. The registry is re-read at most every 60 s (a failure is
- * cached as "use the fallback" for the same 60 s); at most 20 entries with a fetchable url are
- * polled through ProviderDirectory, and an online provider whose `/info.fnn_pubkey` differs from
- * its registry cell is dropped. If the registry read throws, the fallback source answers.
+ * `/api/providers` from the chain. One registry read (indexer + DNS pre-checks) has an overall
+ * 8 s deadline; a failure or timeout falls back to `providers.json` for 60 s. After a good read
+ * the list is cached 60 s, then served stale while ONE background refresh runs. At most 20
+ * entries with a fetchable url are polled through ProviderDirectory (pinned fetch), and an online
+ * provider whose `/info.fnn_pubkey` differs from its registry cell is dropped. When nothing
+ * usable is left, `providers.json` answers (logged once per read).
  */
 export class RegistryDirectory implements ProviderSource {
-  private state: { at: number; entries: RegistryEntry[] | null; dir: ProviderDirectory | null } | undefined;
+  private state: DirectoryState | undefined;
   private inflight: Promise<void> | undefined;
   private readonly now: () => number;
   private readonly fetchImpl: FetchLike;
@@ -366,35 +384,66 @@ export class RegistryDirectory implements ProviderSource {
   }
 
   async list(): Promise<ProviderEntry[]> {
-    if (!this.state || this.now() - this.state.at >= REGISTRY_CACHE_MS) {
-      this.inflight ??= this.refresh().finally(() => {
-        this.inflight = undefined;
-      });
-      await this.inflight;
+    const stale = !this.state || this.now() - this.state.at >= REGISTRY_CACHE_MS;
+    if (stale) {
+      const refreshing = this.startRefresh();
+      // Stale-while-revalidate only from a good list; with none (or a fallback), wait (<= 8 s).
+      if (this.state?.kind !== "good") await refreshing;
     }
-    const { entries, dir } = this.state!;
-    if (entries === null || dir === null) return this.fallback.list();
-    const byUrl = new Map(entries.map((e) => [e.url, e]));
-    const listed = await dir.list();
+    const state = this.state!;
+    if (state.kind === "fallback") return this.fallback.list();
+    const byUrl = new Map(state.entries.map((e) => [e.url, e]));
     const out: ProviderEntry[] = [];
-    for (const p of listed) {
+    for (const p of await state.dir.list()) {
       const reg = byUrl.get(p.url);
       if (!reg) continue;
       if (p.online && normalizeNodePubkey(p.fnn_pubkey) !== reg.fnn_pubkey) continue; // impostor /info
       out.push({ ...p, registry: { id: reg.id, lock_hash: reg.lock_hash, block_number: reg.block_number } });
     }
+    if (out.length === 0) {
+      if (!state.emptyLogged) {
+        state.emptyLogged = true;
+        this.opts.log?.(
+          `no usable registry entries (${state.registered} registered, ${state.entries.length} fetchable, 0 left after the /info pubkey check); using providers.json`,
+        );
+      }
+      return this.fallback.list();
+    }
     return out;
   }
 
+  /** Single-flight: every caller during a refresh shares it. Never rejects. */
+  private startRefresh(): Promise<void> {
+    this.inflight ??= this.refresh().finally(() => {
+      this.inflight = undefined;
+    });
+    return this.inflight;
+  }
+
   private async refresh(): Promise<void> {
-    let entries: RegistryEntry[];
     try {
-      entries = await (this.opts.fetchRegistry ?? (() => fetchRegistry(this.client, { locks: this.opts.locks ?? [] })))();
+      const { registered, kept } = await withDeadline(this.read(), this.opts.deadlineMs ?? REGISTRY_DEADLINE_MS);
+      this.state = {
+        at: this.now(),
+        kind: "good",
+        entries: kept,
+        registered,
+        // The pre-check in read() is only a cheap early filter; the pinned fetch is the guard.
+        dir: new ProviderDirectory(kept.map((e) => e.url), {
+          now: this.opts.now,
+          timeoutMs: this.opts.timeoutMs,
+          fetchImpl: this.fetchImpl,
+        }),
+        emptyLogged: false,
+      };
     } catch (e) {
       this.opts.log?.(`registry read failed, using providers.json: ${e instanceof Error ? e.message : String(e)}`);
-      this.state = { at: this.now(), entries: null, dir: null };
-      return;
+      this.state = { at: this.now(), kind: "fallback" };
     }
+  }
+
+  private async read(): Promise<{ registered: number; kept: RegistryEntry[] }> {
+    const entries = await (this.opts.fetchRegistry ?? (() => fetchRegistry(this.client, { locks: this.opts.locks ?? [] })))();
     const kept: RegistryEntry[] = [];
     const seen = new Set<string>();
     for (const e of entries) {
@@ -404,15 +453,6 @@ export class RegistryDirectory implements ProviderSource {
       seen.add(e.url);
       kept.push(e);
     }
-    this.state = {
-      at: this.now(),
-      entries: kept,
-      // The pre-check above is only a cheap early filter; the pinned fetch is the guard.
-      dir: new ProviderDirectory(kept.map((e) => e.url), {
-        now: this.opts.now,
-        timeoutMs: this.opts.timeoutMs,
-        fetchImpl: this.fetchImpl,
-      }),
-    };
+    return { registered: entries.length, kept };
   }
 }

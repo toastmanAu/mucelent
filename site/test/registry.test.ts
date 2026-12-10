@@ -227,6 +227,8 @@ describe("registry url SSRF guard", () => {
       expect(classifyAddress(a), a).toBe("private");
     }
     for (const a of ["1.1.1.1", "172.32.0.1", "2606:4700::1111"]) expect(classifyAddress(a)).toBe("public");
+    // IPv4-compatible IPv6 (::/96, deprecated) never counts as public
+    for (const a of ["::8.8.8.8", "::808:808", "::10.0.0.1"]) expect(classifyAddress(a), a).toBe("private");
   });
 
   it("refuses loopback, private and link-local hosts when loopback is not allowed", async () => {
@@ -294,7 +296,7 @@ describe("RegistryDirectory", () => {
     await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
     const url = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
     const dir = new RegistryDirectory(NO_RPC, fallback, { allowLoopback: false, fetchRegistry: async () => [entry("a", url, PK_A)] });
-    expect(await dir.list()).toEqual([]);
+    expect(await dir.list()).toBe(FALLBACK); // nothing usable left: providers.json answers
     expect(hits).toBe(0);
   });
 
@@ -312,6 +314,70 @@ describe("RegistryDirectory", () => {
     expect(reads).toBe(1);
     t = REGISTRY_CACHE_MS;
     await dir.list();
+    expect(reads).toBe(2);
+  });
+
+  it("falls back to providers.json, with one log line, when the registry has no usable entry", async () => {
+    const logs: string[] = [];
+    const empty = new RegistryDirectory(NO_RPC, fallback, { allowLoopback: true, log: (l) => logs.push(l), fetchRegistry: async () => [] });
+    expect(await empty.list()).toBe(FALLBACK);
+    expect(await empty.list()).toBe(FALLBACK);
+    expect(logs).toEqual([expect.stringMatching(/no usable registry entries.*0 registered/)]);
+
+    const impostor = await serveInfo({ fnn_pubkey: PK_B }); // every entry dropped by the pubkey check
+    const logs2: string[] = [];
+    const dropped = new RegistryDirectory(NO_RPC, fallback, {
+      allowLoopback: true, log: (l) => logs2.push(l), fetchRegistry: async () => [entry("a", impostor, PK_A)],
+    });
+    expect(await dropped.list()).toBe(FALLBACK);
+    expect(logs2).toEqual([expect.stringMatching(/no usable registry entries.*1 registered/)]);
+  });
+
+  it("a hanging registry read falls back within the deadline", async () => {
+    const dir = new RegistryDirectory(
+      { requestor: { request: () => new Promise(() => {}) } }, // indexer never answers
+      fallback,
+      { allowLoopback: true, locks: [LOCK], deadlineMs: 150 },
+    );
+    const t0 = Date.now();
+    expect(await dir.list()).toBe(FALLBACK);
+    expect(Date.now() - t0).toBeLessThan(1000);
+    // the DNS pre-check is inside the same deadline
+    const slowDns = new RegistryDirectory(NO_RPC, fallback, {
+      allowLoopback: false, deadlineMs: 150, lookup: () => new Promise(() => {}),
+      fetchRegistry: async () => [entry("a", "https://slow.example", PK_A)],
+    });
+    const t1 = Date.now();
+    expect(await slowDns.list()).toBe(FALLBACK);
+    expect(Date.now() - t1).toBeLessThan(1000);
+  });
+
+  it("serves the last good list while ONE background refresh runs (stale-while-revalidate)", async () => {
+    const url = await serveInfo({ fnn_pubkey: PK_A });
+    let t = 0;
+    let reads = 0;
+    let release: (() => void) | undefined;
+    const dir = new RegistryDirectory(NO_RPC, fallback, {
+      allowLoopback: true,
+      now: () => t,
+      fetchRegistry: async () => {
+        reads++;
+        if (reads > 1) await new Promise<void>((r) => (release = r)); // the refresh hangs until released
+        return [entry("a", url, PK_A, reads)];
+      },
+    });
+    expect((await dir.list())[0]).toMatchObject({ url, online: true, registry: { block_number: 1 } });
+    t = REGISTRY_CACHE_MS + 1;
+    const t0 = Date.now();
+    const a = await dir.list();
+    const b = await dir.list();
+    expect(Date.now() - t0).toBeLessThan(500); // not waiting for the hung refresh
+    expect(a[0]).toMatchObject({ registry: { block_number: 1 } });
+    expect(b[0]).toMatchObject({ registry: { block_number: 1 } });
+    expect(reads).toBe(2); // single-flight: one background refresh for both calls
+    release!();
+    await new Promise((r) => setTimeout(r, 20));
+    expect((await dir.list())[0]).toMatchObject({ registry: { block_number: 2 } });
     expect(reads).toBe(2);
   });
 
@@ -462,7 +528,34 @@ describe("buildRegistrationTx", () => {
     expect(r.replaced.map((o) => o.toHex())).toEqual([same.outPoint.toHex()]);
     // The guard accepts that data-carrying input only because it is listed as replaced.
     const moved = encodeRegistryData({ ...record, url: "https://moved.example" });
-    await expect(checkRegistrationTx(r.signed, client, lock, moved, r.capacity, [])).rejects.toThrow(/not a replaced registry cell/);
+    await expect(checkRegistrationTx(r.signed, client, lock, record.id, moved, r.capacity, [])).rejects.toThrow(/not a replaced registry cell/);
+  });
+
+  it("refuses a replaced input whose PROVEN data is not a MUCPROV1 cell with the same id (lying indexer)", async () => {
+    const { client, signer, lock } = await setup();
+    // A source tx with an unrelated data cell of the signer's ...
+    const src = ccc.Transaction.from({
+      inputs: [{ previousOutput: { txHash: "0x" + "ef".repeat(32), index: 0 } }],
+      outputs: [{ capacity: ccc.fixedPointFrom(300), lock }],
+      outputsData: ["0xdeadbeef"],
+    });
+    client.txs.set(src.hash(), src);
+    // ... which the indexer labels as this provider's registry cell.
+    client.live.push(ccc.Cell.from({ outPoint: { txHash: src.hash(), index: 0 }, cellOutput: src.outputs[0]!, outputData: encodeRegistryData(record) }));
+    await expect(buildRegistrationTx(signer, record)).rejects.toThrow(/not a MUCPROV1 cell for provider-a/);
+
+    // The same for a proven registry cell of ANOTHER id, mislabelled as this id.
+    const c2 = new FakeChainClient();
+    const s2 = new ccc.SignerCkbPrivateKey(c2, DUMMY_KEY);
+    c2.fund(lock, [ccc.fixedPointFrom(1000)]);
+    const src2 = ccc.Transaction.from({
+      inputs: [{ previousOutput: { txHash: "0x" + "ee".repeat(32), index: 0 } }],
+      outputs: [{ capacity: ccc.fixedPointFrom(200), lock }],
+      outputsData: [encodeRegistryData({ ...record, id: "provider-z" })],
+    });
+    c2.txs.set(src2.hash(), src2);
+    c2.live.push(ccc.Cell.from({ outPoint: { txHash: src2.hash(), index: 0 }, cellOutput: src2.outputs[0]!, outputData: encodeRegistryData(record) }));
+    await expect(buildRegistrationTx(s2, record)).rejects.toThrow(/not a MUCPROV1 cell for provider-a/);
   });
 
   it("the guard refuses a lying node and a wrong registry output", async () => {
@@ -470,8 +563,8 @@ describe("buildRegistrationTx", () => {
     const r = await buildRegistrationTx(signer, record);
     const data = encodeRegistryData(record);
     client.lie = (tx) => ccc.Transaction.from({ ...tx, outputs: tx.outputs.map((o) => ({ ...o, capacity: o.capacity * 2n })) });
-    await expect(checkRegistrationTx(r.signed, client, lock, data, r.capacity, [])).rejects.toThrow(/could not be proven/);
+    await expect(checkRegistrationTx(r.signed, client, lock, record.id, data, r.capacity, [])).rejects.toThrow(/could not be proven/);
     client.lie = undefined;
-    await expect(checkRegistrationTx(r.signed, client, lock, data, r.capacity + 1n, [])).rejects.toThrow(/registry output/);
+    await expect(checkRegistrationTx(r.signed, client, lock, record.id, data, r.capacity + 1n, [])).rejects.toThrow(/registry output/);
   });
 });

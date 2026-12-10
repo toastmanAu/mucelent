@@ -46,17 +46,19 @@ export async function findOwnRegistryCells(client: ccc.Client, lock: ccc.Script,
 /**
  * Pre-broadcast guard, like checkTopupTx. Every input is read from its source transaction
  * (whose hash must equal the out point) and must be the signer's own type-less cell: plain
- * (empty data) or one of `replaced`. Output 0 must be exactly the registry cell; the rest plain
+ * (empty data) or one of `replaced`, whose PROVEN data must be a MUCPROV1 record for `id`. Output 0 must be exactly the registry cell; the rest plain
  * change to the signer. Returns the fee in shannons.
  */
 export async function checkRegistrationTx(
   tx: ccc.Transaction,
   client: ccc.Client,
   lock: ccc.Script,
+  id: string,
   data: ccc.Hex,
   capacity: bigint,
   replaced: readonly ccc.OutPoint[],
 ): Promise<bigint> {
+  if (decodeRegistryData(data)?.id !== id) throw new Error("registry output data is not for this id");
   const [first, ...rest] = tx.outputs;
   if (!first || first.capacity !== capacity || !first.lock.eq(lock) || first.type !== undefined) {
     throw new Error("unexpected registry output");
@@ -76,7 +78,12 @@ export async function checkRegistrationTx(
     const cellData = res.transaction.outputsData[Number(index)] ?? "0x";
     if (!cell || !cell.lock.eq(lock) || cell.type !== undefined) throw new Error("input is not the signer's own cell");
     const isReplaced = replaced.some((op) => op.eq(input.previousOutput));
-    if (cellData !== "0x" && !isReplaced) throw new Error("input carries data but is not a replaced registry cell");
+    if (isReplaced) {
+      // The out point came from the indexer: only the proven source tx says what the cell holds.
+      if (decodeRegistryData(cellData)?.id !== id) throw new Error(`replaced input is not a MUCPROV1 cell for ${id}`);
+    } else if (cellData !== "0x") {
+      throw new Error("input carries data but is not a replaced registry cell");
+    }
     inputs += cell.capacity;
   }
   const outputs = tx.outputs.reduce((sum, o) => sum + o.capacity, 0n);
@@ -112,6 +119,6 @@ export async function buildRegistrationTx(
   await tx.completeFeeBy(signer, FEE_RATE);
   const signed = await signer.signTransaction(tx);
   const replaced = old.map((c) => c.outPoint);
-  const fee = await checkRegistrationTx(signed, signer.client, lock, data, capacity, replaced);
+  const fee = await checkRegistrationTx(signed, signer.client, lock, record.id, data, capacity, replaced);
   return { signed, fee, size: signed.toBytes().length + 4, capacity, replaced };
 }
