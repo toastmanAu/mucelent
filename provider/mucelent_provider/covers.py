@@ -21,7 +21,7 @@ from . import crypto
 from .broker_client import BrokerClient, BrokerError, JobNotFound
 from .config import ProviderConfig
 from .cover_store import COVER_COUNT, Cover, CoverStore
-from .fiber_rpc import FiberRpc, FiberRpcError
+from .fiber_rpc import FiberRpc, FiberRpcError, says_no_such_invoice
 from .limits import SlidingQuota
 from .media import make_image_preview
 from .store import NotFound, Request, Store
@@ -74,14 +74,6 @@ def cover_prompt(r: Request) -> str:
     prompt = _PROMPT.format(what=what, idea=idea, style=style)
     assert len(prompt) <= PROMPT_MAX and prompt.endswith(PROMPT_END)
     return prompt
-
-
-def _says_no_such_invoice(e: FiberRpcError) -> bool:
-    """True only for the node's own reply that it has no invoice for the hash. Measured on fnn
-    v0.11.0-rc2 (get_invoice with an unknown hash): code -32000, message "invoice not found".
-    The code is generic, so the message decides. Any other answered error (an internal error,
-    a node still starting) is not proof, and K is kept."""
-    return e.answered and "invoice not found" in e.message.lower()
 
 
 class CoverService:
@@ -464,7 +456,7 @@ class CoverService:
             status = await self.rpc.invoice_status(c.payment_hash)
         except FiberRpcError as e:
             status_error = e
-        if status_error is not None and _says_no_such_invoice(status_error):
+        if status_error is not None and says_no_such_invoice(status_error):
             return "released"  # the node itself says there is no such invoice
         if status in ("Cancelled", "Expired"):
             return "released"

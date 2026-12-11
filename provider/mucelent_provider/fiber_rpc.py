@@ -20,6 +20,14 @@ class FiberRpcError(Exception):
         self.answered = answered
 
 
+def says_no_such_invoice(e: FiberRpcError) -> bool:
+    """True only for the node's own reply that it has no invoice for the hash. Measured on fnn
+    v0.11.0-rc2 (get_invoice and cancel_invoice with an unknown hash): code -32000, message
+    "invoice not found". The code is generic, so the message decides. Any other answered error
+    (an internal error, a node still starting) is not proof that the invoice is gone."""
+    return e.answered and "invoice not found" in e.message.lower()
+
+
 class FiberRpc:
     def __init__(self, url: str, token: str | None = None, timeout: float = 30.0):
         self._url = url

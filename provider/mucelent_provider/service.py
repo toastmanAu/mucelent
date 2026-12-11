@@ -33,7 +33,7 @@ from .broker_client import BrokerClient, BrokerError, JobNotFound, JobStatus
 from .config import ProviderConfig
 from .cover_store import CoverStore
 from .covers import COVER_FILE_NAME, CoverRefused, CoverService
-from .fiber_rpc import FiberRpc, FiberRpcError
+from .fiber_rpc import FiberRpc, FiberRpcError, says_no_such_invoice
 from .limits import SlidingQuota, client_key
 from .media import encode_full, make_preview
 from .store import NoCredits, NotFound, NotSettled, Request, Store
@@ -173,14 +173,17 @@ class ProviderService:
         if r.payment_hash is None:  # died before the key was set: no invoice can exist
             self.store.transition(r.id, "cancelled")
             return
+        status, unknown = None, None
         try:
             status = await self.rpc.invoice_status(r.payment_hash)
         except FiberRpcError as e:
-            if time.time() - r.created_at > STALE_INVOICE_S:
+            unknown = e
+        if unknown is not None:
+            if time.time() - r.created_at <= STALE_INVOICE_S:
+                log.warning("invoice_status failed for %s: %s", r.id, unknown)
+            elif await self._node_let_go(r, unknown):
                 log.warning("invoice for %s unknown long after creation; expiring", r.id)
                 self.store.transition(r.id, "expired")
-            else:
-                log.warning("invoice_status failed for %s: %s", r.id, e)
             return
         if status == "Received":
             # Amount is not re-checked: fnn refuses a payment below a hold invoice's amount.
@@ -192,6 +195,24 @@ class ProviderService:
             self.store.transition(r.id, "cancelled")
         elif status == "Paid":
             log.error("invoice for %s is Paid but was never settled by us", r.id)
+
+    async def _node_let_go(self, r: Request, status_error: FiberRpcError) -> bool:
+        """A stale invoice whose status cannot be read may still hold a payment (the node may
+        only be unreachable). Give the request up only once the node has provably let go of
+        the hash: it says it has no such invoice, or the cancel succeeds. Otherwise keep the
+        request and its key, and look again next tick."""
+        if says_no_such_invoice(status_error):
+            return True
+        cancel_error = None
+        try:
+            await self.rpc.cancel(r.payment_hash)
+        except FiberRpcError as e:
+            cancel_error = e
+        if cancel_error is None or says_no_such_invoice(cancel_error):
+            return True
+        log.warning("stale invoice for %s is still unreadable and cancel failed: %s; keeping it",
+                    r.id, cancel_error)
+        return False
 
     async def _broker_unreachable(self, r: Request, e: BrokerError) -> None:
         """Count a failed broker call; past BROKER_LOSS_S the render is cancelled (refund)."""
@@ -290,10 +311,15 @@ class ProviderService:
         if not self._blob_ok(r.id, k):
             log.error("%s is ready but its ciphertext is missing or invalid; not settling", r.id)
             return
+        # The node's error text can echo K. Only the redacted message leaves the except block,
+        # so a later failure cannot carry the raw error into a traceback as its context.
+        settle_error = None
         try:
             await self.rpc.settle(r.payment_hash, k)
         except FiberRpcError as e:
-            log.warning("settle failed for %s: %s", r.id, _redact(str(e), k))
+            settle_error = _redact(str(e), k)
+        if settle_error is not None:
+            log.warning("settle failed for %s: %s", r.id, settle_error)
             status = await self._invoice_status_or_none(r)
             if status in ("Expired", "Cancelled"):
                 # The node dropped the hold (e.g. TLC timeout): the payer is refunded, and

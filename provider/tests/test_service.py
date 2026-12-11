@@ -1,6 +1,7 @@
 import hashlib
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import httpx
@@ -52,6 +53,8 @@ class FakeRpc:
 
     async def cancel(self, payment_hash):
         self._maybe_fail("cancel")
+        if payment_hash not in self.invoices:  # measured fnn reply for an unknown hash
+            raise FiberRpcError(-32000, "invoice not found", answered=True)
         self.cancelled.append(payment_hash)
         self.invoices[payment_hash] = "Cancelled"
 
@@ -893,3 +896,91 @@ async def test_failed_iteration_stays_failed_and_unrefunded_after_restart(env):
     assert env.store.get(rid).credits_left == 9
     view = (await env.client.get(f"/requests/{rid}")).json()
     assert [it["failed"] for it in view["iterations"]] == [False, True, False]
+
+
+# ---- a stale song invoice: the node must let go before the request is given up ----------
+
+
+def _stale_clock(monkeypatch):
+    real = time.time
+    monkeypatch.setattr(service.time, "time", lambda: real() + service.STALE_INVOICE_S + 1)
+
+
+async def test_stale_invoice_with_unreachable_node_stays_invoiced_then_proceeds(env, monkeypatch):
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"  # paid, but the node cannot be reached
+    env.rpc.fail = {"invoice_status", "cancel"}
+    _stale_clock(monkeypatch)
+    for _ in range(3):
+        await env.svc.tick()
+    assert env.store.get(req["id"]).state == "invoiced"
+    env.rpc.fail = set()
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state != "expired"
+    assert env.store.get(req["id"]).state in ("paid_held", "rendering", "ready", "settled")
+
+
+async def test_stale_invoice_is_cancelled_on_the_node_before_it_is_expired(env, monkeypatch):
+    req = await env.create()
+    env.rpc.fail = {"invoice_status"}  # status unreadable, but cancel works
+    _stale_clock(monkeypatch)
+    await env.svc.tick()
+    assert env.rpc.cancelled == [req["payment_hash"]]
+    assert env.store.get(req["id"]).state == "expired"
+
+
+async def test_stale_invoice_the_node_does_not_know_is_expired(env, monkeypatch):
+    req = await env.create()
+    del env.rpc.invoices[req["payment_hash"]]  # status answers "invoice not found"
+    env.rpc.fail = {"cancel"}  # so only the status reply can prove it
+    _stale_clock(monkeypatch)
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "expired" and env.rpc.cancelled == []
+
+
+async def test_stale_invoice_expires_when_cancel_says_not_found(env, monkeypatch):
+    req = await env.create()
+    del env.rpc.invoices[req["payment_hash"]]
+    env.rpc.fail = {"invoice_status"}  # status unreadable; cancel answers "invoice not found"
+    _stale_clock(monkeypatch)
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "expired" and env.rpc.cancelled == []
+
+
+async def test_stale_invoice_with_an_unrelated_node_error_stays_invoiced(env, monkeypatch):
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    env.rpc.refuse = {"invoice_status", "cancel"}  # answered, but not "invoice not found"
+    _stale_clock(monkeypatch)
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "invoiced"
+
+
+async def test_song_settle_error_never_chains_k_into_a_later_traceback(env, caplog, monkeypatch):
+    import traceback
+    caplog.set_level("DEBUG")
+    req = await env.create()
+    env.rpc.invoices[req["payment_hash"]] = "Received"
+    env.rpc.fail.add("settle")
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "ready"
+    k = env.store.key(req["id"])
+    env.rpc.fail.discard("settle")
+
+    async def echoing(payment_hash, preimage):
+        raise FiberRpcError(-1, f"rejected preimage 0x{preimage.hex()} ({preimage.hex().upper()})")
+
+    async def expired(payment_hash):
+        return "Expired"
+
+    def broken_transition(rid, to, **kw):
+        raise RuntimeError("database is locked")
+
+    env.rpc.settle = echoing
+    env.rpc.invoice_status = expired
+    monkeypatch.setattr(env.store, "transition", broken_transition)
+    await env.svc.tick()
+    text = caplog.text + "".join(
+        "".join(traceback.format_exception(*r.exc_info)) for r in caplog.records if r.exc_info)
+    assert "database is locked" in text  # the follow-up failure was logged
+    assert k.hex() not in text.lower()

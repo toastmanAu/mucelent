@@ -235,12 +235,12 @@ async def test_node_failure_on_invoice_leaves_cover_ready(cenv):
     assert row.state == "ready" and row.payment_hash is None
     with pytest.raises(KeyError):
         cenv.svc.covers.store.key(rid, 0)
-    assert len(cenv.rpc.cancelled) == 1  # best effort, in case it was made after all
+    assert cenv.rpc.cancelled == []  # the cancel was tried; the node answered "invoice not found"
     assert not _blob(cenv, rid).exists()
     assert cenv.svc.open_invoices_of("127.0.0.1") == 0
     cenv.rpc.refuse = set()
     body = await _invoiced(cenv, rid, 0)
-    assert body["payment_hash"] != cenv.rpc.cancelled[0]
+    assert [c["payment_hash"] for c in cenv.rpc.created] == [body["payment_hash"]]  # one invoice
 
 
 async def test_invoice_lost_between_storing_k_and_the_node_is_made_on_the_next_call(cenv):
