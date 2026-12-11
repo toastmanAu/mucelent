@@ -820,3 +820,43 @@ describe("channelsTo and per-caller minimums", () => {
     expect(store.calls.filter((c) => c.method === "open_channel")).toHaveLength(1);
   });
 });
+
+// ---- live finding (phone, 2026-12-11): the peer link dropped while the channel was opening ----
+describe("waiting for a channel keeps the peer connected", () => {
+  it("dials the peer again if the link drops, so the channel can become ready", async () => {
+    // The channel only becomes ready once the peer has been dialled a second time, as on the
+    // phone: the provider's node cannot send channel_ready to a peer that is not connected.
+    let polls = 0;
+    const dials = () => r.calls.filter((c) => c.method === "connect_peer").length;
+    const r = rpcFetch((m) => {
+      if (m === "list_peers") return { peers: (dials() === 1 && polls < 3) || dials() >= 2 ? [{ pubkey: PROVIDER_A }] : [] };
+      if (m === "list_channels") {
+        polls++;
+        return { channels: [{ channel_id: "0x" + "11".repeat(32), pubkey: PROVIDER_A,
+          state: { state_name: dials() >= 2 ? "ChannelReady" : "AwaitingChannelReady" }, local_balance: "0x" + (100n * CKB).toString(16) }] };
+      }
+      return nodeInfo();
+    });
+    const node = new RpcNode("http://127.0.0.1:8252", { fetch: r.fn, timing: { ...FAST, channelReadyTimeoutMs: 2_000 } });
+    await node.openChannel(PROVIDER_A, WS_A);
+    expect(r.calls.filter((c) => c.method === "connect_peer").map((c) => c.params)).toEqual([{ address: WS_A }, { address: WS_A }]);
+  });
+
+  it("a redial that fails does not end the wait: it is tried again", async () => {
+    let polls = 0;
+    const dials = () => r.calls.filter((c) => c.method === "connect_peer").length;
+    const r = rpcFetch((m) => {
+      if (m === "connect_peer" && dials() === 2) return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "dial failed" } }), { status: 200 });
+      if (m === "list_peers") return { peers: (dials() === 1 && polls < 2) || dials() >= 3 ? [{ pubkey: PROVIDER_A }] : [] };
+      if (m === "list_channels") {
+        polls++;
+        return { channels: [{ channel_id: "0x" + "11".repeat(32), pubkey: PROVIDER_A,
+          state: { state_name: dials() >= 3 ? "ChannelReady" : "AwaitingChannelReady" }, local_balance: "0x" + (100n * CKB).toString(16) }] };
+      }
+      return nodeInfo();
+    });
+    const node = new RpcNode("http://127.0.0.1:8252", { fetch: r.fn, timing: { ...FAST, channelReadyTimeoutMs: 2_000 } });
+    await node.openChannel(PROVIDER_A, WS_A);
+    expect(dials()).toBe(3);
+  });
+});

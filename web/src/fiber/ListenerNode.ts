@@ -499,7 +499,7 @@ export abstract class FiberNodeBase implements ListenerNode {
     if (existing.some((c) => usable(c, minLocal))) return this.connect(peer, wsAddr, signal);
     if (existing.some((c) => PENDING_STATES.has(c.state))) {
       await this.connect(peer, wsAddr, signal);
-      return this.waitReady(peer, minLocal, true, signal);
+      return this.waitReady(peer, wsAddr, minLocal, true, signal);
     }
 
     const need = fundingShannons + OPEN_HEADROOM_SHANNONS;
@@ -511,7 +511,7 @@ export abstract class FiberNodeBase implements ListenerNode {
       pubkey: peer, funding_amount: "0x" + fundingShannons.toString(16), public: false,
     }), "open_channel");
     str(opened, "temporary_channel_id", "open_channel");
-    return this.waitReady(peer, minLocal, false, signal);
+    return this.waitReady(peer, wsAddr, minLocal, false, signal);
   }
 
   private async connect(peer: string, address: string, signal?: AbortSignal): Promise<void> {
@@ -522,6 +522,18 @@ export abstract class FiberNodeBase implements ListenerNode {
       if (Date.now() >= deadline) throw new PeerConnectError(`could not connect to the provider's node at ${address}`);
       await sleep(Math.min(1_000, this.timing.pollMs), signal);
     }
+  }
+
+  /** One dial if the peer is not connected. True if it dialled. A failed check or dial is left
+   * for the next poll: the wait itself decides when to give up. */
+  private async redialIfDropped(peer: string, address: string): Promise<boolean> {
+    try {
+      if (await this.isConnected(peer)) return false;
+      await this.call("connect_peer", { address });
+    } catch (e) {
+      if (!(e instanceof FiberError)) throw e;
+    }
+    return true;
   }
 
   private async isConnected(peer: string): Promise<boolean> {
@@ -536,9 +548,10 @@ export abstract class FiberNodeBase implements ListenerNode {
    * been seen, losing it (gone, closing, closed) is a ChannelClosedError; transient RPC errors are
    * retried.
    */
-  private async waitReady(peer: string, minLocal: bigint, seenPending: boolean, signal?: AbortSignal): Promise<void> {
+  private async waitReady(peer: string, address: string, minLocal: bigint, seenPending: boolean, signal?: AbortSignal): Promise<void> {
     const deadline = Date.now() + this.timing.channelReadyTimeoutMs;
     let seen = seenPending;
+    let nextRedial = 0;
     for (;;) {
       signal?.throwIfAborted();
       let list: ChannelInfo[] | undefined;
@@ -554,6 +567,11 @@ export abstract class FiberNodeBase implements ListenerNode {
       const ch = list === undefined ? undefined : (pending ?? list.find((c) => c.state !== READY) ?? null);
       if (pending) seen = true;
       else if (list !== undefined && seen) throw new ChannelClosedError(ch?.state ?? null);
+      // The peer cannot send channel_ready over a dropped link (seen live on a phone: the
+      // channel sat in AwaitingChannelReady until the next dial). Keep the link up while waiting.
+      if (Date.now() >= nextRedial && (await this.redialIfDropped(peer, address))) {
+        nextRedial = Date.now() + Math.min(5_000, this.timing.pollMs * 3);
+      }
       if (Date.now() >= deadline) {
         throw new ChannelOpenTimeoutError(
           `the channel was not ready after ${Math.round(this.timing.channelReadyTimeoutMs / 1000)} s${ch ? ` (state ${ch.state})` : ""}`);
