@@ -92,7 +92,8 @@ class CoverService:
                  rpc: FiberRpc, redact: Callable[[str, bytes], str],
                  open_refusal: Callable[[str], str | None],
                  note_open: Callable[[str, str, int, str], None],
-                 invoice_expiry_s: int, stale_invoice_s: float, lock: asyncio.Lock):
+                 invoice_expiry_s: int, stale_invoice_s: float, broker_loss_s: float,
+                 lock: asyncio.Lock):
         self.cfg, self.broker, self.requests, self.store = cfg, broker, requests, store
         self.data_dir, self.work_dir = data_dir, work_dir
         self._write_atomic, self._url = write_atomic, url
@@ -100,6 +101,8 @@ class CoverService:
         # The service's open-invoice caps, shared with song requests: a reason to refuse, or None.
         self._open_refusal, self._note_open = open_refusal, note_open
         self.invoice_expiry_s, self.stale_invoice_s = invoice_expiry_s, stale_invoice_s
+        # A set whose broker status calls keep failing this long is failed (the song path's bound).
+        self.broker_loss_s = broker_loss_s
         self._wall = time.time  # same clock as the store's invoiced_at
         # The service's tick lock: row writes for a new invoice happen under it, node calls not.
         self._lock = lock
@@ -108,6 +111,7 @@ class CoverService:
         self._issuing: dict[tuple[str, int], asyncio.Future] = {}
         self._jobs: dict[str, str] = {}  # request id -> broker job of the set being made
         self._starting: set[str] = set()  # set started, broker job not yet submitted
+        self._broker_down_since: dict[str, float] = {}  # request id -> first failed status call
         self._quota = SlidingQuota(cfg.covers_per_ip_per_hour)
         self._now = time.monotonic
 
@@ -145,6 +149,10 @@ class CoverService:
             self.store.undo_start(rid)  # nothing was rendered: the attempt is not spent
             self._quota.give_back(client)
             raise CoverRefused(503, "broker_unavailable") from None
+        except BaseException:  # cancelled or unexpected: no job id, so undo as above
+            self.store.undo_start(rid)
+            self._quota.give_back(client)
+            raise
         finally:
             self._starting.discard(rid)
         self._jobs[rid] = job
@@ -179,9 +187,16 @@ class CoverService:
         except JobNotFound:
             self._fail(rid, "was lost by the broker")
             return
-        except BrokerError as e:  # transient: the job may still be running
-            log.warning("broker status failed for cover set %s: %s; will retry", rid, e)
+        except BrokerError as e:  # transient: the job may still be running, up to a bound
+            since = self._broker_down_since.setdefault(rid, self._now())
+            down = self._now() - since
+            if down > self.broker_loss_s:
+                self._fail(rid, f"lost its broker for {down:.0f} s")
+                return
+            log.warning("broker status failed for cover set %s (%.0f s): %s; will retry",
+                        rid, down, e)
             return
+        self._broker_down_since.pop(rid, None)
         if st.state in ("queued", "running"):
             return
         if st.state == "failed":
@@ -198,6 +213,7 @@ class CoverService:
 
     def _fail(self, rid: str, why: str) -> None:
         self._jobs.pop(rid, None)
+        self._broker_down_since.pop(rid, None)
         self.store.mark_set_failed(rid)
         log.warning("cover set for %s %s; marked %s", rid, why, self.store.set_state(rid))
 

@@ -521,3 +521,17 @@ async def test_waiting_caller_is_answered_when_the_first_caller_is_cancelled(cen
     row = _row(cenv, rid)  # K kept: the node may have made the invoice
     assert row.state == "invoiced" and row.invoice_address is None
     assert cenv.svc.covers._issuing == {}
+
+
+async def test_iteration_pass_failing_does_not_skip_cover_payments(cenv):
+    rid = await _ready_set(cenv)
+    ph = (await _invoiced(cenv, rid, 0))["payment_hash"]
+    cenv.rpc.invoices[ph] = "Received"
+
+    async def broken():
+        raise RuntimeError("iteration pass blew up")
+
+    cenv.svc._poll_iterations = broken
+    await cenv.svc.tick()
+    assert [h for h, _ in cenv.rpc.settled] == [ph]
+    assert _row(cenv, rid).state == "settled"

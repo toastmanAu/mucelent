@@ -400,6 +400,20 @@ describe("CoverCard", () => {
     expect(sends(store)).toBe(1);
   });
 
+  it.each(["channel does not exist", "Payment session does not already exist"])("a send refused with %j is not taken as already sent: it hits the deadline and offers a retry", async (refusal) => {
+    const store = fundedStore();
+    const world = stubWorld({ view: readySet() });
+    const key = await newKey();
+    invoiceFor(world, store, 0, key);
+    const node = new FakeNode(store, FAST);
+    vi.spyOn(node, "pay").mockRejectedValue(new FiberRpcError("send_payment", refusal));
+    renderCard(readySet(), node, vi.fn(), 20);
+    fireEvent.click(screen.getByRole("button", { name: "Cover option 1" }));
+    fireEvent.click(unlockButton());
+    expect((await screen.findByRole("alert")).textContent).toContain(refusal);
+    expect((screen.getByRole("button", { name: "Try again" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("a send answered 'already exists' waits for the key past the deadline", async () => {
     const store = fundedStore();
     const world = stubWorld({ view: readySet() });

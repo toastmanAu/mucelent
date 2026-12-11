@@ -121,7 +121,8 @@ class ProviderService:
                                    rpc=rpc, redact=_redact, open_refusal=self.open_refusal,
                                    note_open=self.note_open_cover,
                                    invoice_expiry_s=INVOICE_EXPIRY_S,
-                                   stale_invoice_s=STALE_INVOICE_S, lock=self._tick_lock)
+                                   stale_invoice_s=STALE_INVOICE_S,
+                                   broker_loss_s=BROKER_LOSS_S, lock=self._tick_lock)
 
     # ---- payment loop -------------------------------------------------------
 
@@ -159,7 +160,10 @@ class ProviderService:
                         await handler(r)
                     except Exception:
                         log.exception("%s handler failed for %s", state, r.id)
-            await self._poll_iterations()
+            try:
+                await self._poll_iterations()
+            except Exception:
+                log.exception("iteration pass failed")
             try:
                 await self.covers.tick()
             except Exception:
@@ -684,7 +688,9 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
         path = svc.file_path(name)
         if path is None:
             return _reason(404, "not_found")
-        return FileResponse(path, media_type=_MEDIA_TYPES[path.suffix])
+        # Cover names are reused (a blob across invoices, a preview across a retry set).
+        headers = {"Cache-Control": "no-store"} if COVER_FILE_NAME.fullmatch(name) else None
+        return FileResponse(path, media_type=_MEDIA_TYPES[path.suffix], headers=headers)
 
     return app
 

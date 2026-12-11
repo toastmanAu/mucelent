@@ -56,8 +56,13 @@ class Refused extends Error {
 /** The provider's state moved on (e.g. the cover settled): refresh, no error, nothing stopped. */
 class Stale extends Error {}
 
-/** The node's answer when this payment was already sent or is in flight: the key will come. */
-const ALREADY_SENT = /already|exist|in ?flight/i;
+/**
+ * The node's answer when this payment was already sent (e.g. "Payment session already exists"):
+ * the key will come. Requires the word "already" and refuses any message with a negation, so a
+ * refusal like "channel does not exist" gets the send deadline instead. The node's real
+ * duplicate-send text has not been captured live; this is a guarded guess.
+ */
+const ALREADY_SENT = /^(?!.*\bnot\b).*\balready\b/i;
 
 /** Null if our node's reading of the invoice is one to pay, else why not. */
 export function checkCoverInvoice(inv: InvoiceInfo, quoted: CoverInvoice, viewPrice: bigint, advertised: bigint): string | null {

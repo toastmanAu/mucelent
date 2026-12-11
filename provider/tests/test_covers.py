@@ -1,3 +1,4 @@
+import asyncio
 import io
 from pathlib import Path
 
@@ -5,7 +6,7 @@ import pytest
 from PIL import Image, ImageChops
 from test_service import BASE, Env, FakeBroker, _Clock
 
-from mucelent_provider import crypto
+from mucelent_provider import crypto, service
 from mucelent_provider.broker_client import BrokerError, JobStatus
 from mucelent_provider.media import MediaError, make_image_preview
 
@@ -155,11 +156,16 @@ async def test_done_job_makes_four_ready_items_with_previews(cenv):
         assert preview.format == "JPEG" and preview.size == (320, 320)
         # A plain downscale, saved the same way, differs from the preview where the watermark is
         # drawn: a few percent of the pixels change by far more than JPEG noise.
-        buf = io.BytesIO()
-        Image.open(job_dir / f"{i}.png").resize((320, 320)).save(buf, "JPEG", quality=80)
-        plain = Image.open(buf).convert("L")
-        assert _changed(plain, plain) == 0
-        assert _changed(preview.convert("L"), plain) > 0.03 * 320 * 320
+        def plain(resample):
+            buf = io.BytesIO()
+            with Image.open(job_dir / f"{i}.png") as src:
+                src.convert("RGB").resize((320, 320), resample).save(buf, "JPEG", quality=80)
+            return Image.open(buf).convert("L")
+        lanczos, bicubic = plain(Image.Resampling.LANCZOS), plain(Image.Resampling.BICUBIC)
+        # Control: two unwatermarked downscales made differently stay under the bound, so the
+        # bound is above resampling and JPEG noise and only the watermark can cross it.
+        assert _changed(lanczos, bicubic) < 0.003 * 320 * 320
+        assert _changed(preview.convert("L"), lanczos) > 0.03 * 320 * 320
         # the private full-size copy is kept outside the served directory
         cover = cenv.svc.covers.store.get(rid, i)
         assert Path(cover.plain_path).parent == cenv.svc.work_dir
@@ -330,3 +336,84 @@ def test_image_preview_keeps_aspect_and_refuses_non_images(tmp_path):
         make_image_preview(bad)
     with pytest.raises(MediaError):
         make_image_preview(tmp_path / "missing.png")
+
+
+async def _making_with_broker_down(env, clock):
+    env.svc.covers._now = clock
+    env.broker.cover_hold = True
+    req = await env.settled_request()
+    rid = req["id"]
+    assert (await env.client.post(f"/requests/{rid}/covers")).status_code == 200
+    real = env.broker.status
+
+    async def down(_job):
+        raise BrokerError("connection refused")
+
+    def set_down(is_down: bool):
+        env.broker.status = down if is_down else real
+
+    set_down(True)
+    return rid, set_down
+
+
+async def test_broker_unreachable_past_the_loss_bound_fails_the_set(cenv):
+    clock = _Clock()
+    rid, _ = await _making_with_broker_down(cenv, clock)
+    await cenv.svc.tick()  # first failure: the clock starts
+    clock.t += service.BROKER_LOSS_S - 1
+    await cenv.svc.tick()
+    assert (await _covers(cenv, rid))["state"] == "making"
+    clock.t += 2
+    await cenv.svc.tick()
+    assert (await _covers(cenv, rid))["state"] == "failed"  # the one retry is left
+    r = await cenv.client.post(f"/requests/{rid}/covers")
+    assert r.status_code == 200 and r.json()["state"] == "making"
+
+
+async def test_a_successful_status_call_resets_the_broker_loss_clock(cenv):
+    clock = _Clock()
+    rid, set_down = await _making_with_broker_down(cenv, clock)
+    await cenv.svc.tick()
+    clock.t += service.BROKER_LOSS_S - 1
+    set_down(False)
+    await cenv.svc.tick()  # answered: still running
+    set_down(True)
+    await cenv.svc.tick()  # failing again: a fresh clock
+    clock.t += service.BROKER_LOSS_S - 1
+    await cenv.svc.tick()
+    assert (await _covers(cenv, rid))["state"] == "making"
+
+
+async def test_start_cancelled_during_submit_leaves_no_set_and_costs_nothing(cenv):
+    req = await cenv.settled_request()
+    rid = req["id"]
+    real = cenv.broker.submit
+
+    async def cancelled(*_a, **_k):
+        raise asyncio.CancelledError
+
+    cenv.broker.submit = cancelled
+    for _ in range(cenv.cfg.covers_per_ip_per_hour + 1):
+        with pytest.raises(asyncio.CancelledError):
+            await cenv.svc.covers.start(rid, "client")
+    assert (await _covers(cenv, rid))["state"] == "none"
+    cenv.broker.submit = real
+    cenv.broker.cover_fail = True
+    assert (await cenv.svc.covers.start(rid, "client"))["state"] == "making"
+    await cenv.svc.tick()
+    assert (await _covers(cenv, rid))["state"] == "failed"  # attempt 1 failed: retry is left
+
+
+async def test_cover_files_are_not_cached_and_song_files_are_unchanged(cenv):
+    rid = await _ready_set(cenv)
+    r = await cenv.client.get(f"/files/{rid}-c0-preview.jpg")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    (cenv.svc.data_dir / f"{rid}-c0.muc").write_bytes(b"MUC1 ciphertext")
+    r = await cenv.client.get(f"/files/{rid}-c0.muc")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    songs = [p.name for p in cenv.svc.data_dir.iterdir()
+             if p.is_file() and service._FILE_NAME.match(p.name)]
+    assert songs
+    for name in songs:
+        r = await cenv.client.get(f"/files/{name}")
+        assert r.status_code == 200 and "cache-control" not in r.headers, name
