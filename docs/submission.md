@@ -172,6 +172,14 @@ hash `0x50bf6bfa0ce1b3a6bc1c5c1993e73fb6619c1118aff08654d455f5903c0dd41e`, settl
 reloaded 20 s into the render; the app resumed after reconnecting and the song unlocked.
 Idea → unlocked in 181 s.
 
+Phone, public site (2026-12-11): Phill bought a song from Night Owl Studio on a phone over mobile
+data, at https://mucelent.wyltekindustries.com, with the in-browser node. Top-up
+`0x0a8307e4d562f9f3d2c92f35a4d5ebc0eecfbf531d5ee85a71e826d6d0606249` (block 23,347,025), 20 CKB hold
+invoice settled, payment hash `0x6782c41b006687b789c1a3d79b1d65a44e3bb6cc42e466fbf18806810f725a44`.
+From the server logs: draft requested 12:01:55, top-up sent 12:02:32, paid request created
+12:04:34, settled 12:06:21 (ACDT). That is 266 s from the draft request to settlement, with
+107 s from the paid request to settlement.
+
 ### Simulated or limited
 
 - **All providers run on one machine.** "Night Owl Studio" (20 CKB, songs) and "Loop Garage"
@@ -199,7 +207,7 @@ Idea → unlocked in 181 s.
   site lists them from those cells; `site/providers.json` is the fallback.
 - **Pay first.** The listener pays upfront. The hold invoice makes that safe against a failed
   render, not against a dishonest provider. Credits after the first render are not enforced.
-- **Public access.** The site and both provider APIs are public over a Cloudflare Tunnel. `TODO(Phill): add the result of the phone-over-mobile-data run.`
+- **Public access.** The site and both provider APIs are public over a Cloudflare Tunnel.
 
 ## Roadmap and go-to-market
 

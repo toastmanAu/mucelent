@@ -324,7 +324,9 @@ tracks its own sent transactions, so a chained send does not pick spent change. 
 
 - Public hostnames went live on 2026-12-11: `mucelent`, `mucelent-a` and `mucelent-b`
   `.wyltekindustries.com` through the tunnel; `public_url` and `site/providers.json` use them, and the
-  site lists providers from the on-chain registry. The phone-over-mobile-data run is still to do.
+  site lists providers from the on-chain registry. The phone-over-mobile-data run passed on
+  2026-12-11: top-up `0x0a8307e4d562f9f3d2c92f35a4d5ebc0eecfbf531d5ee85a71e826d6d0606249`, payment hash
+  `0x6782c41b006687b789c1a3d79b1d65a44e3bb6cc42e466fbf18806810f725a44`, settled 266 s after the draft request.
 - With the broker down for less than 60 s a render is resubmitted, so the listener waits for a second
   full render. Down longer, the payment is returned.
 - The provider journal is noisy: httpx logs every broker poll at INFO (drafts poll every 0.5 s).
