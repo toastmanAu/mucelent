@@ -404,6 +404,29 @@ security-focused review that found one real gap: a key could be dropped for a pa
 still be held after a long node outage. That was fixed before go-live. A final whole-branch review
 returned "ready to merge".
 
+## Style presets and connection keep-alive (2026-12-11, live testnet)
+
+**Style presets.** The idea screen has a "Style" menu: "Surprise me" (the language model picks
+the style, as before) or one of 80 presets in 12 genre groups (`web/src/state/stylePresets.ts`).
+With a preset the listener only describes the subject. `POST /drafts` takes an optional `style`
+(one printable line, at most 200 characters; anything else is refused with 422 and not counted).
+For a song the model is asked for lyrics only and the preset's tags are returned as the style
+unchanged. For an instrumental the vocal tag is left out and the model adds a few mood tags from
+the idea. The style stays editable on the draft screen.
+
+Checked live on the two providers after deploy: a song draft with a shoegaze preset returned the
+preset's tags unchanged with full lyrics in 35 s; an instrumental draft returned the preset plus
+five added tags in 9 s; a two-line style was refused with 422. Not checked: a paid render from a
+preset draft, and the menu on a phone.
+
+**Connection keep-alive.** On a phone run the link from the browser node to the provider's node
+dropped about 70 s into a channel open (provider log: `Peer not found` at 07:59:46 UTC, channel
+ready at 08:04:06 only after the app's Retry dialled again). The app waited out its 5 minute
+timeout because it never dialled again while waiting. Two changes: the wait for a channel dials the
+peer again when the link is down, and an open song screen checks the link every 10 s and dials
+again. Why the link drops was not confirmed; an idle websocket closed by the tunnel fits the timing.
+Covered by unit tests; not yet re-run on a phone.
+
 ## GPU concurrency, memory protection and hosting
 
 What protects the host's GPU today:
