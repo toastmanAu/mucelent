@@ -1,12 +1,15 @@
 """Cover art for an unlocked request: render a set of four, keep the full-size images private,
 publish small watermarked previews.
 
-Paying for an option (hold invoice, encrypt, settle) is built on top of this; here a set is
-started, rendered by the broker's `cover` job, and reported in the request view.
+A set is started, rendered by the broker's `cover` job, and reported in the request view. Paying
+for one option: the full-size image is encrypted under a fresh key K, a hold invoice is made for
+sha256(K), and K is revealed by settling once the payment is held and the blob is shown to open
+with K. K never leaves this process before that settle.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -15,9 +18,11 @@ from pathlib import Path
 
 from PIL import Image
 
+from . import crypto
 from .broker_client import BrokerClient, BrokerError, JobNotFound
 from .config import ProviderConfig
-from .cover_store import COVER_COUNT, CoverStore
+from .cover_store import COVER_COUNT, Cover, CoverStore
+from .fiber_rpc import FiberRpc, FiberRpcError
 from .limits import SlidingQuota
 from .media import make_image_preview
 from .store import NotFound, Request, Store
@@ -34,6 +39,9 @@ _PROMPT = ("Square album cover art for {what}. Theme: {idea}. Musical style: {st
 # Served names: {rid}-c{i}-preview.jpg and {rid}-c{i}.muc, rid 32 lowercase hex, i 0-3.
 # The plain full-size image ({rid}-c{i}.png) lives in the work directory and never matches.
 COVER_FILE_NAME = re.compile(r"[0-9a-f]{32}-c[0-3](?:-preview\.jpg|\.muc)")
+_INDEX = re.compile(r"[0-3]")
+MAX_SETTLE_FAILURES = 3
+INVOICE_DESCRIPTION = "Mucelent: cover art"
 
 
 class CoverRefused(Exception):
@@ -73,10 +81,19 @@ class CoverService:
     def __init__(self, cfg: ProviderConfig, broker: BrokerClient, requests: Store,
                  store: CoverStore, data_dir: Path, work_dir: Path, *,
                  write_atomic: Callable[[Path, bytes, Path], None],
-                 url: Callable[[str | None], str | None]):
+                 url: Callable[[str | None], str | None],
+                 rpc: FiberRpc, redact: Callable[[str, bytes], str],
+                 open_refusal: Callable[[str], str | None],
+                 note_open: Callable[[str, str, int, str], None],
+                 invoice_expiry_s: int, stale_invoice_s: float):
         self.cfg, self.broker, self.requests, self.store = cfg, broker, requests, store
         self.data_dir, self.work_dir = data_dir, work_dir
         self._write_atomic, self._url = write_atomic, url
+        self.rpc, self._redact = rpc, redact
+        # The service's open-invoice caps, shared with song requests: a reason to refuse, or None.
+        self._open_refusal, self._note_open = open_refusal, note_open
+        self.invoice_expiry_s, self.stale_invoice_s = invoice_expiry_s, stale_invoice_s
+        self._wall = time.time  # same clock as the store's invoiced_at
         self._jobs: dict[str, str] = {}  # request id -> broker job of the set being made
         self._starting: set[str] = set()  # set started, broker job not yet submitted
         self._quota = SlidingQuota(cfg.covers_per_ip_per_hour)
@@ -131,6 +148,7 @@ class CoverService:
             log.info("cover set for %s lost in a restart; marked failed", rid)
 
     async def tick(self) -> None:
+        await self._payment_pass()
         for rid in self.store.making_sets():
             if rid in self._starting:
                 continue
@@ -192,6 +210,186 @@ class CoverService:
             self._write_atomic(plain, src.read_bytes(), self.work_dir)
             made.append((idx, preview, plain))
         return made
+
+    # ---- paying for an option ----------------------------------------------------------
+
+    async def invoice(self, rid: str, idx: str, client: str) -> dict:
+        """The hold invoice for one option: made once, and returned again while it is open.
+
+        The caller holds the service's tick lock, so two calls for one option cannot both find
+        it `ready`, and the payment pass never sees a row half way through this.
+        """
+        if not self.enabled or not _INDEX.fullmatch(idx):
+            raise CoverRefused(404, "not_found")
+        i = int(idx)
+        try:
+            self.requests.get(rid)
+        except NotFound:
+            raise CoverRefused(404, "not_found") from None
+        if self.store.set_state(rid) != "ready":
+            raise CoverRefused(409, "not_ready")
+        c = self.store.get(rid, i)
+        if c.state == "invoiced":
+            if c.invoice_address is None:  # died after storing K, before the node answered
+                return await self._issue(c)
+            return self._invoice_body(c)
+        if c.state != "ready":
+            raise CoverRefused(409, "not_ready")
+        self._check_open(client)
+        k = crypto.new_key()
+        ph = crypto.payment_hash(k)
+        blob_path = self.data_dir / blob_name(rid, i)
+        # 1. the blob under K is on disk (a crash here leaves the row ready; the file is junk
+        #    nobody can open and the next invoice overwrites it) ...
+        await asyncio.to_thread(self._write_blob, k, Path(c.plain_path), blob_path)
+        try:
+            self._check_open(client)  # a song request may have been made during the write
+        except CoverRefused:
+            blob_path.unlink(missing_ok=True)
+            raise
+        # 2. ... then K, its hash and the blob are stored together, before the node is asked
+        #    (no await between the check above and this write) ...
+        self.store.set_invoice(rid, i, k, ph, blob_path)
+        del k
+        self._note_open(client, rid, i, ph)
+        # 3. ... then the hold invoice; its address is stored last.
+        return await self._issue(self.store.get(rid, i))
+
+    def _check_open(self, client: str) -> None:
+        reason = self._open_refusal(client)
+        if reason is not None:
+            raise CoverRefused(429, reason)
+
+    def _write_blob(self, k: bytes, plain: Path, dest: Path) -> None:
+        self._write_atomic(dest, crypto.encrypt_song(k, plain.read_bytes()), self.work_dir)
+
+    async def _issue(self, c: Cover) -> dict:
+        try:
+            addr = await self.rpc.new_hold_invoice(self.cfg.cover_price_shannons, c.payment_hash,
+                                                   INVOICE_DESCRIPTION, self.invoice_expiry_s)
+        except FiberRpcError as e:
+            log.warning("new_hold_invoice failed for cover %s/%d: %s", c.request_id, c.index, e)
+            self._back_to_ready(c)
+            with contextlib.suppress(FiberRpcError):  # in case it was created after all
+                await self.rpc.cancel(c.payment_hash)
+            raise CoverRefused(502, "fiber_unavailable") from None
+        self.store.set_invoice_address(c.request_id, c.index, addr)
+        return self._invoice_body(self.store.get(c.request_id, c.index))
+
+    def _invoice_body(self, c: Cover) -> dict:
+        return {"invoice_address": c.invoice_address, "payment_hash": c.payment_hash,
+                "amount_shannons": self.cfg.cover_price_shannons}
+
+    def open_count(self) -> int:
+        return len(self.store.list_in({"invoiced"}))
+
+    def is_open(self, rid: str, idx: int, payment_hash: str) -> bool:
+        """Is this invoice (not just this option) still open and unpaid?"""
+        try:
+            c = self.store.get(rid, idx)
+        except NotFound:
+            return False
+        return c.state == "invoiced" and c.payment_hash == payment_hash
+
+    # ---- the payment pass (inside the service tick) ------------------------------------
+
+    async def _payment_pass(self) -> None:
+        for c in self.store.list_in({"invoiced"}):
+            try:
+                await self._on_invoiced(c)
+            except Exception:
+                log.exception("cover payment pass failed for %s/%d", c.request_id, c.index)
+
+    async def _on_invoiced(self, c: Cover) -> None:
+        try:
+            status = await self.rpc.invoice_status(c.payment_hash)
+        except FiberRpcError as e:
+            if self._wall() - (c.invoiced_at or 0.0) > self.stale_invoice_s:
+                log.warning("invoice for cover %s/%d unknown long after creation; back to ready",
+                            c.request_id, c.index)
+                self._back_to_ready(c)
+            else:
+                log.warning("invoice_status failed for cover %s/%d: %s", c.request_id, c.index, e)
+            return
+        if status == "Received":
+            await self._settle(c)
+        elif status == "Paid":  # settled by us before a crash or a lost reply
+            self._mark_settled(c)
+        elif status in ("Expired", "Cancelled"):
+            self._back_to_ready(c)
+
+    async def _settle(self, c: Cover) -> None:
+        if c.settle_failures >= MAX_SETTLE_FAILURES:
+            await self._give_up(c)
+            return
+        k = self.store.key(c.request_id, c.index)
+        if not self._blob_opens(c, k):
+            log.error("cover %s/%d is paid but its blob does not open with K; cancelling",
+                      c.request_id, c.index)
+            await self._give_up(c)
+            return
+        try:
+            await self.rpc.settle(c.payment_hash, k)
+        except Exception as e:  # any error text may echo the preimage: redact, never re-raise
+            log.warning("settle failed for cover %s/%d: %s", c.request_id, c.index,
+                        self._redact(str(e), k))
+            status = await self._status_or_none(c)
+            if status == "Paid":
+                self._mark_settled(c)
+            elif status in ("Expired", "Cancelled"):
+                self._back_to_ready(c)
+            elif self.store.bump_settle_failures(c.request_id, c.index) >= MAX_SETTLE_FAILURES:
+                await self._give_up(c)
+            return
+        self._mark_settled(c)
+
+    def _blob_opens(self, c: Cover, k: bytes) -> bool:
+        if c.blob_path is None:
+            return False
+        try:
+            crypto.decrypt_song(k, Path(c.blob_path).read_bytes())
+        except (OSError, crypto.BadBlob):
+            return False
+        return True
+
+    async def _give_up(self, c: Cover) -> None:
+        """Cancel the hold (the payer is refunded) and offer the option again with a new key.
+        K is kept until the node has let go of the payment."""
+        try:
+            await self.rpc.cancel(c.payment_hash)
+        except FiberRpcError as e:
+            status = await self._status_or_none(c)
+            if status == "Paid":
+                self._mark_settled(c)
+            elif status in ("Expired", "Cancelled"):
+                self._back_to_ready(c)
+            else:
+                log.warning("cancel failed for cover %s/%d: %s; will retry",
+                            c.request_id, c.index, e)
+            return
+        log.info("cancelled cover invoice %s/%d; held payment released", c.request_id, c.index)
+        self._back_to_ready(c)
+
+    async def _status_or_none(self, c: Cover) -> str | None:
+        try:
+            return await self.rpc.invoice_status(c.payment_hash)
+        except FiberRpcError:
+            return None
+
+    def _mark_settled(self, c: Cover) -> None:
+        self.store.transition(c.request_id, c.index, "settled")
+        log.info("settled cover %s/%d", c.request_id, c.index)
+
+    def _back_to_ready(self, c: Cover) -> None:
+        """Forget K, the hash and the invoice; delete the blob so no stale one is left."""
+        blob = self.store.get(c.request_id, c.index).blob_path  # cleared by the transition
+        self.store.transition(c.request_id, c.index, "ready")
+        if blob is not None:
+            try:
+                Path(blob).unlink(missing_ok=True)
+            except OSError as e:
+                log.warning("could not delete old blob for cover %s/%d: %s",
+                            c.request_id, c.index, e)
 
     # ---- the view --------------------------------------------------------------------
 

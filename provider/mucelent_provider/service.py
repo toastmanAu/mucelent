@@ -56,6 +56,8 @@ DRAFT_POLL_S = 0.5
 # draft is handed back (not counted) instead of an edge error.
 DRAFT_TIMEOUT_S = 90.0
 
+OpenInvoice = str | tuple[str, int, str]  # song request id, or (request id, option, hash)
+
 _FILE_NAME = re.compile(r"^[0-9a-f]{32}-\d{1,4}(-preview)?\.(ogg|muc)$")
 _MEDIA_TYPES = {".ogg": "audio/ogg", ".muc": "application/octet-stream", ".jpg": "image/jpeg"}
 
@@ -109,12 +111,17 @@ class ProviderService:
         self._finalize_failures: dict[str, int] = {}
         self._broker_down_since: dict[str, float] = {}  # request id -> first failed broker call
         self._drafts = SlidingQuota(cfg.drafts_per_ip_per_hour)
-        self._open_by_client: dict[str, set[str]] = {}  # client key -> request ids invoiced
+        # client key -> invoices it opened: a song request id, or (request id, option, hash)
+        self._open_by_client: dict[str, set[OpenInvoice]] = {}
         self._now = time.monotonic
         self._tick_lock = asyncio.Lock()
         self._pubkey: str | None = None
         self.covers = CoverService(cfg, broker, store, CoverStore(store.path), self.data_dir,
-                                   self.work_dir, write_atomic=_write_atomic, url=self._url)
+                                   self.work_dir, write_atomic=_write_atomic, url=self._url,
+                                   rpc=rpc, redact=_redact, open_refusal=self.open_refusal,
+                                   note_open=self.note_open_cover,
+                                   invoice_expiry_s=INVOICE_EXPIRY_S,
+                                   stale_invoice_s=STALE_INVOICE_S)
 
     # ---- payment loop -------------------------------------------------------
 
@@ -438,23 +445,44 @@ class ProviderService:
         self._drafts.give_back(client)
 
     def open_invoices_of(self, client: str) -> int:
-        """Unpaid invoices this client holds open (in memory: a restart forgets them)."""
-        rids = self._open_by_client.get(client, set())
-        still = set()
-        for rid in rids:
-            try:
-                if self.store.get(rid).state == "invoiced":
-                    still.add(rid)
-            except NotFound:
-                pass
+        """Unpaid invoices this client holds open, songs and covers (in memory: a restart
+        forgets them)."""
+        still = {e for e in self._open_by_client.get(client, set()) if self._still_open(e)}
         if still:
             self._open_by_client[client] = still
         else:
             self._open_by_client.pop(client, None)
         return len(still)
 
+    def _still_open(self, entry: OpenInvoice) -> bool:
+        if isinstance(entry, tuple):
+            return self.covers.is_open(*entry)
+        try:
+            return self.store.get(entry).state == "invoiced"
+        except NotFound:
+            return False
+
     def note_open_invoice(self, client: str, rid: str) -> None:
         self._open_by_client.setdefault(client, set()).add(rid)
+
+    def note_open_cover(self, client: str, rid: str, idx: int, payment_hash: str) -> None:
+        self._open_by_client.setdefault(client, set()).add((rid, idx, payment_hash))
+
+    def open_refusal(self, client: str) -> str | None:
+        """Why a new invoice (song or cover) may not be opened for this client, or None.
+        Callers make the invoice row with no await after this check."""
+        if self.open_invoices_of(client) >= self.cfg.max_open_invoices_per_ip:
+            return "open_limit"
+        open_now = len(self.store.list_in({"invoiced"})) + self.covers.open_count()
+        if open_now >= self.cfg.max_open_invoices:
+            return "too_many_open"
+        return None
+
+    async def cover_invoice(self, rid: str, idx: str, client: str) -> dict:
+        # Under the tick lock: one invoice per option however many calls race, and the cover
+        # payment pass never sees a row while it is being invoiced.
+        async with self._tick_lock:
+            return await self.covers.invoice(rid, idx, client)
 
 
 # ---- HTTP ----------------------------------------------------------------------
@@ -571,10 +599,9 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
             return _reason(503, "queue_full", queue_eta_s=eta)
         # Checked with no await before create, so concurrent posts cannot overshoot the cap.
         client = _client(request)
-        if svc.open_invoices_of(client) >= cfg.max_open_invoices_per_ip:
-            return _reason(429, "open_limit")
-        if len(store.list_in({"invoiced"})) >= cfg.max_open_invoices:
-            return _reason(429, "too_many_open")
+        refusal = svc.open_refusal(client)
+        if refusal is not None:
+            return _reason(429, refusal)
         r = store.create(body.idea, body.kind, body.lyrics, body.style)
         svc.note_open_invoice(client, r.id)
         store.record_iteration(r.id, 0, body.kind, body.lyrics, body.style)
@@ -648,6 +675,13 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
     async def start_covers(rid: str, request: HttpRequest):
         try:
             return await svc.covers.start(rid, _client(request))
+        except CoverRefused as e:
+            return _reason(e.status, e.reason)
+
+    @app.post("/requests/{rid}/covers/{idx}/invoice")
+    async def cover_invoice(rid: str, idx: str, request: HttpRequest):
+        try:
+            return await svc.cover_invoice(rid, idx, _client(request))
         except CoverRefused as e:
             return _reason(e.status, e.reason)
 
