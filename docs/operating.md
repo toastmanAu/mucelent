@@ -12,7 +12,11 @@ systemctl --user daemon-reload
 systemctl --user enable --now mucelent-fnn-a mucelent-fnn-b mucelent-broker \
   mucelent-provider-a mucelent-provider-b mucelent-site mucelent-cloudflared
 (cd /home/phill/mucelent/web && npm run build)   # the site serves web/dist; rebuild after web changes
+scripts/setup-flux.sh   # cover art: FLUX.2 klein 4B venv in /data/mucelent/venvs/flux + pinned weights (safe to re-run)
 ```
+
+Run cover jobs as this user: MIOpen keeps its kernel search results in `~/.cache/miopen`, and the
+very first image on a cold cache took 193 s while MIOpen searched. Later images reuse the cache.
 
 The unit files live in `ops/systemd/` and are symlinked into `~/.config/systemd/user/`, so an edit
 in the repo only needs `systemctl --user daemon-reload` plus a restart of that unit.
@@ -23,9 +27,13 @@ in the repo only needs `systemctl --user daemon-reload` plus a restart of that u
 |---|---|---|---|
 | `mucelent-fnn-a` | provider-a Fiber node (`ops/fnn/exec.sh provider-a`) | P2P tcp+ws `0.0.0.0:8240`, RPC `127.0.0.1:8250` | P2P only; ws via tunnel `mucelent-a-ws` |
 | `mucelent-fnn-b` | provider-b Fiber node | P2P `0.0.0.0:8241`, RPC `127.0.0.1:8251` | P2P only; ws via tunnel `mucelent-b-ws` |
-| `mucelent-broker` | single-GPU broker, real backends (Ollama `qwen4:35b-a3b-q4_K_M`, YuE2, Stable Audio 3) | `127.0.0.1:8300` | no |
-| `mucelent-provider-a` | "Night Owl Studio", 20 CKB, `[song]` (`ops/providers/a.yaml`) | `127.0.0.1:8500` | yes, tunnel `mucelent-a` |
-| `mucelent-provider-b` | "Loop Garage", 12 CKB, `[instrumental, song]`, song costs 4 (`ops/providers/b.yaml`) | `127.0.0.1:8501` | yes, tunnel `mucelent-b` |
+| `mucelent-broker` | single-GPU broker, real backends (Ollama `qwen4:35b-a3b-q4_K_M`, YuE2, Stable Audio 3, FLUX.2 klein 4B for covers) | `127.0.0.1:8300` | no |
+| `mucelent-provider-a` | "Night Owl Studio", 20 CKB, `[song]`, covers 2 CKB (`ops/providers/a.yaml`) | `127.0.0.1:8500` | yes, tunnel `mucelent-a` |
+| `mucelent-provider-b` | "Loop Garage", 12 CKB, `[instrumental, song]`, song costs 4, covers 2 CKB (`ops/providers/b.yaml`) | `127.0.0.1:8501` | yes, tunnel `mucelent-b` |
+
+Cover art settings in the provider YAML: `cover_price_shannons` (200000000 = 2 CKB on both live
+providers; 0 or absent switches cover art off, and `/info` reports the value) and
+`covers_per_ip_per_hour` (default 6, not set in either file).
 | `mucelent-site` | web app + `/api/providers` + `/api/topup` faucet | `127.0.0.1:8480` | yes, tunnel `mucelent` |
 | `mucelent-cloudflared` | tunnel `25e3e197…`, config `ops/cloudflared/mucelent.yml` | outbound only | serves `mucelent`, `mucelent-a`, `mucelent-b`, `mucelent-a-ws`, `mucelent-b-ws` |
 
@@ -39,7 +47,8 @@ Secrets and state (never in the repo):
   `mucelent-site` through `EnvironmentFile=`. Never cat it.
 - fnn wallet password: `~/.local/share/mucelent/fnn/<name>/password` (read by `ops/fnn/exec.sh`).
 - fnn data (keys, channels, store): `~/.local/share/mucelent/fnn/<name>`.
-- provider state: `~/.local/share/mucelent/provider-{a,b}/` (SQLite + audio).
+- provider state: `~/.local/share/mucelent/provider-{a,b}/` (SQLite + audio + cover images; the
+  plain full-size cover files are never served).
 - broker work dir: `~/.local/share/mucelent/broker/`.
 - faucet limits DB: `~/.local/share/mucelent/site/limits.sqlite`.
 
@@ -71,9 +80,14 @@ Never stop processes with `pkill -f` (it matches the caller's own command line);
 ```bash
 node scripts/live/drive.mjs full    # idea -> draft -> provider -> top-up -> channel -> pay -> unlock -> New version
 node scripts/live/drive.mjs drill   # pay, stop the broker mid-render, expect the refund copy, restart, new request
+node scripts/live/drive.mjs cover   # song purchase, then Create cover art -> four previews -> unlock cover 1 (2 CKB)
+                                    #   -> reload -> cover 1 unlocks again with no payment -> unlock cover 3
+node scripts/live/drive.mjs cover-resume   # only the after-reload part: open the song from "Your songs",
+                                           #   wait for cover 1 to unlock again, then unlock cover 3
 ```
 
-Screenshots and the browser console go to `/data/mucelent/samples/live/` (not committed).
+Screenshots and the browser console go to `/data/mucelent/samples/live/` (not committed). `OUT`,
+`PROFILE`, `SITE_URL` and `PROVIDER` override the defaults.
 
 ## Live run (2026-12-10/11, local site, CKB testnet)
 
@@ -320,6 +334,76 @@ addresses with distinct node pubkeys, the second with `CF-Connecting-IP: 203.0.1
 1,000 CKB each. The second spent the first's still-unconfirmed change (`0xd1ecfeae…:1`): CCC's client
 tracks its own sent transactions, so a chained send does not pick spent change. No code change.
 
+## Cover art (live testnet, 2026-12-11)
+
+Design: `docs/superpowers/specs/2026-12-11-cover-art-unlock-design.md`. Model spike (load times,
+memory, ROCm findings, two 2 CKB hold invoices): `docs/spike-results.md`, "Cover art spike".
+
+**Flow.** An unlocked song shows a "Cover art" card with "Create cover art". The provider queues one
+low-priority `cover` job. The broker renders four 1024×1024 images, four seeds, four steps each. The
+provider keeps each full-size image private and serves a 320 px wide JPEG preview with a diagonal
+"PREVIEW" watermark. The listener picks one and clicks "Unlock full size · 2 CKB". The provider
+makes a fresh key K, encrypts the image (the same MUC1 AES-256-GCM format as songs) and returns a
+hold invoice for sha256(K), 2 CKB, 600 s expiry. When the payment is held, the provider checks that
+the stored file decrypts with K, then settles. The browser's Fiber node receives K; the app checks
+sha256(K) equals the payment hash, decrypts in memory and shows the image with a Download button.
+After a reload a paid cover unlocks again from the node's stored key, with no new payment.
+
+The prompt is a fixed template around the listener's idea and style, ending "no text, no
+lettering". There is no language-model call.
+
+**Safety rules as built.**
+- One open invoice per cover: asking again returns the same invoice.
+- After expiry or cancel, the next invoice has a new key, a new file and a new payment hash.
+- A key is forgotten only once the node has provably let go of the invoice: the cancel succeeded,
+  the status reads Cancelled or Expired, or the node itself answers "invoice not found" (measured on
+  fnn v0.11.0-rc2: JSON-RPC code -32000, message "invoice not found").
+- A held payment whose file does not decrypt is cancelled, i.e. refunded, never settled.
+- Open cover invoices count toward the per-IP (2) and global (20) open-invoice caps.
+- The app refuses to pay unless the invoice amount equals the advertised cover price and the
+  payment hash matches the one the provider reported.
+
+**Live run** through the public site https://mucelent.wyltekindustries.com, fresh headless browser
+profile, Night Owl Studio (provider-a), 11 Dec 2026 (UTC), `node scripts/live/drive.mjs cover` then
+`cover-resume`:
+
+| what | value |
+|---|---|
+| top-up tx | `0x0c980c4fa3ec036a4dd5aa02ca8b245b35567270936d636c3772884f757afc04` (committed, block 23,349,107) |
+| request id | `e4342774ed794c5784f41eab862187be` |
+| song payment hash (20 CKB) | `0x084991cfb4ce7b3f960301c6d89a9cef7dcdccf4a79b377e830019b316cc236d` |
+| cover 1 payment hash (2 CKB) | `0x0d794913622f6236baa76282b39383d3971b5da3e6f31871f24420d2e330b396` |
+| cover 3 payment hash (2 CKB) | `0x2f22df3b972bbfacf6673004cce87131d6290aba13b9939b42be4a23db8d8a32` |
+| listener spend | 24 CKB over one channel |
+
+| step | time |
+|---|---:|
+| "Pay 20 CKB" (06:08:41) -> song unlocked (06:10:49) | 127 s |
+| "Create cover art" -> four previews | 47.2 s |
+| of which, broker log: model load | 22.0 s |
+| of which, broker log: four images (text encode 3.9 s, then 4.1, 3.2, 3.0, 3.0 s) | 17.2 s |
+| cover 1: Unlock click -> decrypted image | 3.0 s |
+| reload, reopen the song from "Your songs" -> cover 1 unlocked again, no payment | about 3 s |
+| cover 3: Unlock click -> decrypted image | 3.0 s |
+
+Screenshots and console: `/data/mucelent/samples/live-cover/` (not committed).
+
+**Cancel drill** on the live provider, same request, cover 2 (index 1). First invoice payment hash
+`0x76a3e09351dd1ec7fde6b661cef4e9cc3c454ebbbd5f6ac3b4866134d2100e54`; asking again returned the
+identical invoice. After cancelling it on the node, the cover went back to `ready` within one poll,
+with its key, hash and file removed. The next invoice had payment hash
+`0xdbf2702968fbfe5356ae4a01ca3ca5419d05b8a064f2d87e47d4b7cb12406bed` (cancelled too). The request
+view never contained a key or a private file path. Waiting out the full 600 s expiry was not run
+live; expiry is covered by provider tests.
+
+**Not proven live:** a cover unlock on a real phone; provider-b (same config, not exercised); a
+`cover` job arriving while a song is queued (queue tests only).
+
+**Reviews.** Each of the five build tasks had an independent review. The payment code had a
+security-focused review that found one real gap: a key could be dropped for a payment that might
+still be held after a long node outage. That was fixed before go-live. A final whole-branch review
+returned "ready to merge".
+
 ## GPU concurrency, memory protection and hosting
 
 What protects the host's GPU today:
@@ -329,8 +413,8 @@ What protects the host's GPU today:
 - **One model in memory at a time.** Before a different kind of job runs, the previous model is
   unloaded. YuE2 and Stable Audio 3 each run in their own subprocess, so ending the process frees
   its VRAM for certain; the text model is unloaded from Ollama (`keep_alive: 0`).
-- **Paid work first.** Songs and instrumentals run before free lyric drafts; a draft waits at most
-  120 s before it takes its turn.
+- **Paid work first.** Songs and instrumentals run before free lyric drafts and cover sets (job
+  kind `cover`); a low-priority job waits at most 120 s before it takes its turn.
 - **Bounded queue.** A provider refuses new paid requests when the queue ETA passes 30 minutes,
   refuses drafts when more than two are queued or the ETA passes 15 minutes, and holds at most 20
   unpaid invoices (two per IP address).
@@ -341,7 +425,7 @@ What protects the host's GPU today:
 
 - **Free-VRAM check before each load.** Before a model is loaded, the queue reads the GPU's free
   memory (amdgpu sysfs counters) and waits, up to 120 s, until the model fits: 12 GiB for a song,
-  9 GiB for an instrumental, 18 GiB for the text model. If memory never frees, the job fails with
+  9 GiB for an instrumental, 18 GiB for the text model, 19 GiB for a cover set. If memory never frees, the job fails with
   "not enough free GPU memory" and a paid listener is refunded. Live trial (2026-12-11): with
   0.1 GiB free an instrumental waited, then rendered once the other model was released.
   `MUCELENT_VRAM_NEED_GIB="song=14"` overrides a need; `MUCELENT_VRAM_CHECK=0` turns the check
@@ -349,6 +433,12 @@ What protects the host's GPU today:
 
 Measured peak GPU memory on the RX 7900 XTX (device counters, 2026-12-11): text model 22.8 GiB
 (it takes what is free), song 11.2 GiB, 60 s instrumental 8.4 GiB.
+
+Cover sets (FLUX.2 klein 4B, bf16, `docs/spike-results.md`): torch peak 15.21 GiB, device-level
+share 17.4 GiB, hence the 19 GiB need. The text encoder is moved off the GPU after encoding. Load
+takes 8.8–22 s; each 1024×1024 image takes about 3–6 s once warm. The first image ever took 193 s
+while MIOpen searched kernels (cached afterwards). Turning MIOpen off (the YuE2 fix) silently
+corrupts the images, so it stays on for this model.
 
 What is not in place:
 
@@ -420,3 +510,16 @@ measured; it uses an integrated GPU, so songs may take longer than on the RX 790
   node still starts (and creates its key) before the switch to your own node.
 - Drafts: the provider gives up after 90 s (inside Cloudflare's ~100 s 524) and does not count a
   timed-out draft; the browser waits 110 s.
+- Cover art: one set of four per song, with one retry if the render fails (a provider restart
+  during the render counts as the failed attempt).
+- Cover art: no content filter on images or prompts.
+- Cover art: a preview shows the whole picture at low resolution and can be screenshotted. The
+  payment buys the full-size, unwatermarked file.
+- Cover art: previews cost the provider GPU time before any payment. Bounded by: a paid, settled
+  song is required, one set per song, six sets per IP per hour (`covers_per_ip_per_hour`), low
+  queue priority.
+- Cover art: a cover paid from one browser can only be unlocked again from that browser's node.
+- Cover art: files are never cleaned up, about 8–14 MB per song with covers.
+- Two latent patterns that the reviews dealt with in the cover payment code still exist in the
+  older song payment path and are NOT yet fixed there: a node that stays unreachable is treated
+  as "invoice unknown" after about 70 minutes, and a chained-error log path.

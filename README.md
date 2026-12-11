@@ -3,7 +3,8 @@
 > DRAFT — Phill to rewrite in his own voice before submitting.
 
 Type an idea for a song. Get lyrics back for free. Pick a GPU provider, pay once over Fiber,
-and the song unlocks the moment the provider is paid.
+and the song unlocks the moment the provider is paid. Then make cover art for it: you see the
+images first, and pay 2 CKB to unlock the one you want.
 
 - Hosted: https://mucelent.wyltekindustries.com (live since 2026-12-11)
 - Network: CKB **testnet** only. No real money moves.
@@ -27,8 +28,21 @@ and the song unlocks the moment the provider is paid.
    *is* the song's key. Your browser checks it against the payment hash and decrypts the song.
 8. **Iterate.** The payment buys 10 credits for that request: a new song version costs 3, an
    instrumental 2, a lyrics rewrite 1 (provider defaults; providers can change them).
+9. **Cover art.** Under an unlocked song, "Create cover art" renders four images (FLUX.2 klein 4B).
+   You see them as small watermarked previews for free. Pick one, click "Unlock full size · 2 CKB",
+   and the full image appears about 3 s later, with a Download button.
 
 If the render fails, the provider cancels the invoice and your payment goes back to your channel.
+
+### Two ways round: pay first, or see first
+
+The song is pay-first. You pay 20 CKB, then the render happens, and a failed render refunds you.
+
+Cover art is the same primitive the other way round, and it is the clearer demonstration. The
+work is done first. You see a watermarked preview for free. Paying is the same event as
+unlocking: the preimage that settles the 2 CKB payment is the key that decrypts that exact image.
+The provider cannot take the money without handing over the key, and you cannot get the full
+image without paying. No account, no card, no escrow service, about 3 seconds.
 
 ## How Fiber is used
 
@@ -51,7 +65,9 @@ Works, end to end, on CKB testnet (tx hashes in [docs/operating.md](docs/operati
   a new version on credits, from the in-browser node;
 - the same purchase from a listener's own `fnn` over RPC, including resuming after a page reload;
 - the refund drill: the GPU broker is stopped mid-render, the provider cancels, the browser shows
-  "Render failed — your payment was returned".
+  "Render failed — your payment was returned";
+- cover art through the public site: four free previews in 47 s, two covers unlocked at 2 CKB each
+  in 3.0 s from click to image, and a paid cover unlocked again after a reload with no new payment.
 
 Simulated or limited:
 
@@ -68,9 +84,13 @@ Simulated or limited:
   are registered on-chain (`0x37ea329fdb81cb568eaf1a0871781a972c1b24d345b5ab66a4b395088eb0568c`,
   `0x323e518c75aea898ea80b1faff2bb6cd457e038a3632e12ab5b840633bb1f063`) and the live site lists them from
   those cells; `site/providers.json` is only the fallback.
-- **Pay first.** You pay before the render. The hold invoice means a failed render refunds you,
+- **Pay first, for songs.** You pay before the render. The hold invoice means a failed render refunds you,
   but you are still trusting the provider to deliver a good song after it settles. Credits after
-  the first render run on the provider's honesty.
+  the first render run on the provider's honesty. Cover art is see-first; songs are not yet.
+- **Cover art limits.** One set of four per song (one retry if the render fails). No content
+  filter on images or prompts. A preview can be screenshotted; the payment buys the full-size,
+  unwatermarked file. A paid cover unlocks again only from the browser node that paid for it.
+  Not yet tried on a phone or on provider-b.
 
 ## Versions
 
@@ -78,6 +98,7 @@ Simulated or limited:
   Still the newest release when checked on 2026-12-11.
 - Text model: Ollama `qwen4:35b-a3b-q4_K_M`.
 - Song: YuE2-3B + YuE2-Vae (`yue2-infer` 0.1.5). Instrumental: Stable Audio 3 Medium.
+- Cover art: FLUX.2 klein 4B (diffusers 0.43.0, `Flux2KleinPipeline`).
 - GPU: ROCm 7.2 on gfx1100. See [docs/rocm-notes.md](docs/rocm-notes.md).
 
 ## Repository layout
@@ -85,7 +106,7 @@ Simulated or limited:
 | Path | What |
 |---|---|
 | `provider/` | Provider service (Python, FastAPI): hold invoices, encryption, settle/cancel, credits |
-| `broker/` | Single-GPU job queue with text (Ollama), YuE2 and Stable Audio 3 backends |
+| `broker/` | Single-GPU job queue with text (Ollama), YuE2, Stable Audio 3 and FLUX.2 klein backends |
 | `web/` | Listener app (Vite, React): screens, browser and RPC Fiber nodes, in-browser decrypt |
 | `site/` | Site backend (Node, Hono): serves the app, provider list, registry reader, testnet top-up |
 | `ops/` | `fnn` configs, systemd user units, Cloudflare Tunnel config, provider configs |
@@ -94,15 +115,16 @@ Simulated or limited:
 ## Running it
 
 Setup, units, ports and the live-run drivers are in [docs/operating.md](docs/operating.md).
-Model setup: `scripts/setup-yue2.sh` and `scripts/setup-sa3.sh` build fresh venvs for ROCm.
-There is no packaged provider install yet; the operating notes show how these two are run.
+Model setup: `scripts/setup-yue2.sh`, `scripts/setup-sa3.sh` and `scripts/setup-flux.sh` build
+fresh venvs for ROCm. There is no packaged provider install yet; the operating notes show how
+the two demo providers are run.
 
 ## Licences and credits
 
 Mucelent's code is new for this hackathon. Upstream code and model weights are listed in
 [docs/third-party.md](docs/third-party.md). YuE2 weights are CC BY-NC 4.0 (non-commercial).
 Stable Audio 3 is under the Stability AI Community License; see [NOTICE](NOTICE).
-Powered by Stability AI.
+Powered by Stability AI. Cover art uses FLUX.2 klein 4B by Black Forest Labs (Apache-2.0).
 
 Mucelent's own code is under the [MIT License](LICENSE). That licence does not cover the model
 weights, which keep the licences above.

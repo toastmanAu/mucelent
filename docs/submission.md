@@ -16,6 +16,12 @@ song, encrypts it, and settles the payment. Settling reveals the preimage, and t
 song's decryption key, so the listener's own Fiber node receives the key at the moment the
 provider is paid. If the render fails, the payment is returned.
 
+Cover art shows the same primitive the other way round. After a song is unlocked, the provider
+renders four cover images first, and the listener sees them as watermarked previews for free.
+Unlocking one at full size is a 2 CKB hold invoice, and the preimage that settles it is the key
+to that exact image. Paying is the same event as unlocking: about 3 seconds, no account, no
+card, no escrow service.
+
 The listener's Fiber node runs in the browser tab. Nothing needs installing, and the site never
 holds the listener's funds or keys.
 
@@ -105,7 +111,8 @@ the wallet and channel steps take them, and whether they would pay per song.
 
 Why Fiber fits: a song request is a small, one-off payment for compute, which is one of the
 hackathon's suggested themes. The hold invoice lets the provider take payment only by releasing
-the key, and lets it refund a failed render by cancelling.
+the key, and lets it refund a failed render by cancelling. A cover art unlock is 2 CKB and takes
+about 3 seconds, over the channel the listener already has.
 
 How users would be acquired, in order:
 
@@ -137,10 +144,19 @@ which most listeners do not hold.
   their own `fnn` over JSON-RPC instead.
 - **Refunds.** A failed render, or a GPU broker unreachable for 60 s, makes the provider cancel the
   invoice. The held payment returns to the listener's channel.
-- **Pay-first trade-off.** The listener pays before the render, so anonymous visitors cannot queue
+- **Pay-first trade-off (songs).** The listener pays before the render, so anonymous visitors cannot queue
   unpaid work on the GPU. The hold invoice makes a failed render safe, and it makes the key release
   depend on the payment. It does not stop a dishonest provider from settling and then serving
-  nothing useful. A render-first atomic unlock is on the roadmap.
+  nothing useful. For songs, a render-first unlock is still on the roadmap.
+- **See first, then pay (cover art).** The provider renders four images before any payment and
+  serves 320 px watermarked previews. On "Unlock full size · 2 CKB" it picks a fresh K, encrypts
+  that image (same MUC1 format), and returns a 2 CKB hold invoice for `sha256(K)`, 600 s expiry.
+  The listener's node pays only if the amount equals the advertised cover price and the hash
+  matches what the provider reported. When the payment is held, the provider checks the stored
+  file decrypts with K, then settles; if it does not decrypt, it cancels and the 2 CKB goes back.
+  The provider cannot take the money without handing over the key, and the listener cannot get
+  the full image without paying. This is the stronger demonstration of the same primitive: the
+  listener sees the work before paying.
 
 Full detail, with a sequence diagram: [technical-breakdown.md](technical-breakdown.md).
 
@@ -180,6 +196,23 @@ From the server logs: draft requested 12:01:55, top-up sent 12:02:32, paid reque
 12:04:34, settled 12:06:21 (ACDT). That is 266 s from the draft request to settlement, with
 107 s from the paid request to settlement.
 
+Cover art, public site, fresh headless browser, Night Owl Studio (11 Dec 2026, UTC): top-up
+`0x0c980c4fa3ec036a4dd5aa02ca8b245b35567270936d636c3772884f757afc04` (block 23,349,107); song
+payment hash `0x084991cfb4ce7b3f960301c6d89a9cef7dcdccf4a79b377e830019b316cc236d`, 127 s from
+"Pay 20 CKB" to unlocked.
+
+| Step | Result |
+|---|---|
+| "Create cover art" → four previews | 47.2 s (model load 22.0 s, four images 17.2 s) |
+| Unlock cover 1, 2 CKB | payment hash `0x0d794913622f6236baa76282b39383d3971b5da3e6f31871f24420d2e330b396`, 3.0 s click to image |
+| Reload, reopen the song | cover 1 unlocked again in about 3 s, no new payment |
+| Unlock cover 3, 2 CKB | payment hash `0x2f22df3b972bbfacf6673004cce87131d6290aba13b9939b42be4a23db8d8a32`, 3.0 s |
+| Listener spend | 24 CKB over one channel |
+
+A cancel drill on the same request showed that a cancelled cover invoice is replaced by one with
+a new key and a new payment hash, and that the provider never put a key or a private file path in
+the request view. Details in [operating.md](operating.md#cover-art-live-testnet-2026-12-11).
+
 ### Simulated or limited
 
 - **All providers run on one machine.** "Night Owl Studio" (20 CKB, songs) and "Loop Garage"
@@ -205,8 +238,20 @@ From the server logs: draft requested 12:01:55, top-up sent 12:02:32, paid reque
   `0x37ea329fdb81cb568eaf1a0871781a972c1b24d345b5ab66a4b395088eb0568c` (block 23,346,054), Loop Garage
   `0x323e518c75aea898ea80b1faff2bb6cd457e038a3632e12ab5b840633bb1f063` (block 23,346,055). The live
   site lists them from those cells; `site/providers.json` is the fallback.
-- **Pay first.** The listener pays upfront. The hold invoice makes that safe against a failed
+- **Pay first, for songs.** The listener pays upfront for a song. The hold invoice makes that safe against a failed
   render, not against a dishonest provider. Credits after the first render are not enforced.
+  Cover art is see-first; songs are not yet.
+- **Cover art limits.** One set of four per song, with one retry if the render fails. No content
+  filter on images or prompts; a real product needs one. A preview shows the whole picture at low
+  resolution and can be screenshotted: the payment buys the full-size, unwatermarked file.
+  Previews cost the provider GPU time before any payment, bounded by: a paid, settled song is
+  required, one set per song, six sets per IP per hour, low queue priority. A paid cover unlocks
+  again only from the browser node that paid. Cover files are never cleaned up (about 8–14 MB per
+  song with covers). Not proven live: a cover unlock on a phone, a second provider, a cover job
+  arriving while a song is queued (queue tests only).
+- **Known gap in the song payment path.** Two latent patterns that the cover art reviews dealt
+  with still exist in the older song payment code: a node that stays unreachable is treated as
+  "invoice unknown" after about 70 minutes, and a chained-error log path. Not fixed yet.
 - **Public access.** The site and both provider APIs are public over a Cloudflare Tunnel.
 
 ## Roadmap and go-to-market
@@ -224,9 +269,10 @@ Roadmap, nearest first:
    a month). See [operating.md](operating.md#gpu-concurrency-memory-protection-and-hosting).
 3. **Provider reputation.** Listener ratings tied to settled payment hashes, so only paying
    listeners rate. Later, a provider deposit in the registry cell that can be lost for bad service.
-4. **Render first, then pay to unlock.** Once providers run on their own machines, render before
-   payment and use the hold invoice only for the unlock. That makes the exchange atomic for the
-   listener.
+4. **Render first, then pay to unlock.** Done for images: cover art renders first, shows free
+   previews, and uses the hold invoice only for the unlock (live on testnet since 2026-12-11).
+   Next for songs: once providers run on their own machines, render a song before payment, let
+   the listener hear a preview, and use the hold invoice only for the unlock.
 5. **Mainnet.** Mainnet Fiber nodes, real CKB, no faucet, and a clear way for listeners to get CKB
    into a browser node or connect a wallet.
 6. **Commercial models.** Move the default song model to one whose licence allows commercial use
@@ -255,6 +301,11 @@ sample songs, the Build on CKB Telegram group, and the CKB community Discord.
 - **qwen4 (lyrics model).** Apache License 2.0 (Copyright 2026 Alibaba Cloud), read from the
   installed model with `ollama show qwen4:35b-a3b-q4_K_M --license`. It allows commercial use; the
   weights are only called locally, not redistributed.
+- **FLUX.2 klein 4B (cover art model).** By Black Forest Labs, Apache License 2.0, ungated
+  (`black-forest-labs/FLUX.2-klein-4B`, pinned revision). It allows commercial use. It runs
+  locally through Hugging Face diffusers; the weights are not redistributed. We chose it over
+  FLUX 3 klein, which has a gated custom licence. The model has no safety filter and Mucelent adds
+  none yet (see the limits above).
 - **Training data.** We do not know exactly what music the song models were trained on. Model
   makers in this field face open questions about training on copyrighted recordings. A commercial
   launch should prefer models with documented, licensed training data.
@@ -265,6 +316,7 @@ sample songs, the Build on CKB Telegram group, and the CKB community Discord.
   model, so listeners know what they can do with the song.
 - **Ownership of output.** Under the Stability AI licence, generated outputs belong to the user who
   made them, as far as the law allows. YuE2's licence restricts commercial use of the output.
+  The Apache-2.0 licence of FLUX.2 klein 4B places no restriction on the images.
 
 ## AI-allowance claim
 
@@ -279,11 +331,13 @@ This entry claims the $20 allowance, for Claude Code (Anthropic), the tool used 
   bring-your-own node, one-machine simulation, all code written fresh), funded the testnet
   wallets, approved each live spend, reviewed the work, rewrote every document in his own voice
   and recorded the video.
-- Local AI models are part of the product: qwen4 writes lyrics, YuE2 and Stable Audio 3 make the audio.
+- Local AI models are part of the product: qwen4 writes lyrics, YuE2 and Stable Audio 3 make the
+  audio, FLUX.2 klein 4B makes the cover art.
 
 ## Third-party code and models
 
 See [third-party.md](third-party.md) and [`NOTICE`](../NOTICE). In short: Fiber (`fnn` and
 `fiber-js` 0.11.0-rc2, MIT for fiber-js), YuE2 (`yue2-infer`, CC BY-NC 4.0 weights), Stable Audio 3
-(MIT code, Stability AI Community License weights, Gemma terms for the encoder), CCC, Ollama, and
+(MIT code, Stability AI Community License weights, Gemma terms for the encoder), FLUX.2 klein 4B
+(Apache-2.0 weights, run with diffusers), CCC, Ollama, and
 the npm and PyPI packages listed there. None of Phill's earlier projects were copied or imported.

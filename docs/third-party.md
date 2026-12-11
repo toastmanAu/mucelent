@@ -107,6 +107,35 @@ Versions follow upstream's `uv.lock`, except torch and torchaudio (ROCm builds, 
 Attribution for generated instrumentals: made with **Stable Audio 3 Medium** by Stability AI.
 Powered by Stability AI.
 
+## FLUX.2 klein cover art backend
+
+| What | Source | Licence | How Mucelent uses it |
+|---|---|---|---|
+| FLUX.2 klein 4B weights (Qwen3 text encoder, transformer, VAE; diffusers layout only) | https://huggingface.co/black-forest-labs/FLUX.2-klein-4B at revision `e7b7dc27f91deacad38e78976d1f2b499d76a294` (ungated), local copy at `/data/mucelent/cache/flux2-klein-4b` | **Apache License 2.0** (Black Forest Labs) | Cover art: four 1024×1024 images per set, four steps each, bf16 on ROCm. Fetched by `scripts/setup-flux.sh`; loaded by `broker/flux_runner/run.py` through diffusers `Flux2KleinPipeline`. Not modified, not redistributed. |
+
+Apache 2.0 allows commercial use. Redistributing the weights would need the licence text and any
+NOTICE kept with them; Mucelent only runs them locally. The model has no safety filter, and
+Mucelent adds none yet.
+
+### Python packages in the FLUX venv (`/data/mucelent/venvs/flux`, from PyPI / the PyTorch index)
+
+Pinned by `scripts/setup-flux.sh`; versions as proven in `docs/spike-results.md`.
+
+| Package | Version | Licence |
+|---|---|---|
+| torch (ROCm 7.2 build, https://download.pytorch.org/whl/rocm7.2) | 2.14.1+rocm7.2 | BSD-3-Clause |
+| diffusers (`Flux2KleinPipeline`) | 0.43.0 | Apache-2.0 |
+| transformers | 5.27.0 | Apache-2.0 |
+| accelerate | 1.16.0 | Apache-2.0 |
+| safetensors | 0.8.0 | Apache-2.0 |
+| pillow | 13.0.0 | MIT-CMU |
+| huggingface-hub | 2.7.0 | Apache-2.0 |
+
+### Provider
+
+The provider (`provider/`) now depends on **Pillow** (MIT-CMU; 13.0.0 in `provider/uv.lock`) to
+make the 320 px watermarked JPEG previews.
+
 ## Site backend (Task 11)
 
 npm packages in `site/` (exact versions pinned by `site/package-lock.json`). Mucelent's site

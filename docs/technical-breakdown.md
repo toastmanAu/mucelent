@@ -2,8 +2,8 @@
 
 > DRAFT — Phill to rewrite in his own voice before submitting.
 
-This covers how Mucelent uses Fiber, how the song key works, what happens when things fail,
-and the bugs the live testnet runs found. Live results and tx hashes are in
+This covers how Mucelent uses Fiber, how the song key works, the see-first cover art unlock,
+what happens when things fail, and the bugs the live testnet runs found. Live results and tx hashes are in
 [operating.md](operating.md); upstream code and models are in [third-party.md](third-party.md).
 
 ## Parts
@@ -15,7 +15,8 @@ and the bugs the live testnet runs found. Live results and tx hashes are in
 | Own-node client | `web/src/fiber/RpcNode.ts` | The same interface over a listener's own `fnn` JSON-RPC |
 | Provider | `provider/` (Python, FastAPI) | Hold invoices, render loop, encryption, settle/cancel, credits |
 | Provider Fiber node | `fnn` v0.11.0-rc2, one per provider | Auto-accepts inbound channels (100 CKB contribution) |
-| GPU broker | `broker/` | One GPU job at a time: Ollama text, YuE2 song, Stable Audio 3 instrumental |
+| GPU broker | `broker/` | One GPU job at a time: Ollama text, YuE2 song, Stable Audio 3 instrumental, FLUX.2 klein 4B cover art |
+| Cover art | `provider/mucelent_provider/covers.py`, `web/src/screens/CoverCard.tsx` | Free previews, one hold invoice per cover unlock |
 | Site backend | `site/` (Node, Hono) | Serves the app, provider list (file or registry), testnet top-up |
 
 The site holds no listener funds and no listener keys. Browsers reach each provider's Fiber node
@@ -93,8 +94,69 @@ What it does not protect:
   for the listener;
 - credits spent on later versions are not enforced on-chain. They run on the provider's honesty.
 
-A render-first, pay-to-unlock flow would be a true atomic swap. It is on the roadmap for
-providers on dedicated machines, together with reputation.
+A render-first, pay-to-unlock flow closes that gap. It now works for cover art (next section).
+For songs it is still on the roadmap, for providers on dedicated machines, together with
+reputation.
+
+## Cover art: see first, then pay to unlock
+
+The song is pay-first because a song costs about 90 s of GPU. An image costs seconds, so for
+cover art the provider does the work first and the listener pays after seeing it.
+
+```
+Listener tab                     Provider service                 GPU broker / provider fnn
+     |  POST /requests/{rid}/covers  |                                  |
+     |------------------------------>|  one low-priority `cover` job -->|  FLUX.2 klein 4B
+     |                               |<-- four 1024x1024 PNGs ----------|  4 seeds, 4 steps
+     |                               |  keep full size private,         |
+     |                               |  320 px JPEG preview, "PREVIEW"  |
+     |<-- four previews (free) ------|                                  |
+     |  pick one, "Unlock full size · 2 CKB"                            |
+     |  POST .../covers/{i}/invoice  |  fresh K, MUC1 blob of the image |
+     |                               |  new_invoice(sha256(K), 2 CKB, 600 s) ---------->|
+     |<-- invoice, hash -------------|                                  |
+     |  amount == advertised price?  |                                  |
+     |  hash == reported hash?       |                                  |
+     |  send_payment ------------------------------------------------------------------>| held
+     |                               |  blob decrypts with K? then settle_invoice ----->|
+     |<================ payment Success, payment_preimage = K ==========================|
+     |  sha256(K) == hash? GET blob, decrypt in memory, show + Download                  |
+```
+
+- **The point.** The encrypted full-size image exists before the payment does. The preimage that
+  settles the 2 CKB payment is the key to that exact image. The provider cannot take the money
+  without handing over the key, and the listener cannot get the full image without paying. The
+  listener has seen what they are buying, so this half of the exchange needs no trust in the
+  provider. No account, no card, no escrow service. Click to image took 3.0 s live.
+- **Same format as songs.** K is 32 random bytes, the blob is MUC1 (AES-256-GCM, key from
+  HKDF-SHA256 of K), served under its own file name pattern. The plain full-size file is never
+  served. The request view shows each cover's state, preview URL and, once invoiced, payment hash
+  and blob URL. Never K, never a private path.
+- **Prompt.** A fixed template around the listener's idea and style, ending "no text, no
+  lettering". No language-model call, so no extra model swap.
+- **One open invoice per cover.** Asking again returns the same invoice. After expiry or a cancel,
+  the next invoice gets a new K, a new blob and a new payment hash, so a hash is never reused.
+- **When a key may be forgotten.** Only once the node has provably let go of the invoice: the
+  cancel succeeded, the status reads Cancelled or Expired, or the node itself answers "invoice not
+  found" (fnn v0.11.0-rc2: JSON-RPC code -32000, message "invoice not found"). A node that does not
+  answer is not proof, so the key is kept.
+- **A held payment whose file does not decrypt is cancelled**, so the 2 CKB goes back. It is
+  never settled.
+- **Caps.** Open cover invoices count toward the per-IP (2) and global (20) open-invoice caps.
+  Starting a set needs a paid, settled song; one set per song (one retry if the render fails);
+  six sets per IP per hour; the job runs at low priority, behind paid renders.
+- **Reload.** Nothing new is stored in the browser. The provider reports each settled cover's
+  payment hash; after a reload the app asks the paying node for that hash's preimage and decrypts
+  again, with no new payment. Live: about 3 s.
+- **Model on this GPU.** FLUX.2 klein 4B in bf16 through diffusers `Flux2KleinPipeline` on ROCm.
+  Load 8.8–22 s, about 3–6 s per image once warm, text encoder moved off the GPU after encoding.
+  Torch peak 15.21 GiB, device-level share 17.4 GiB, so the queue waits for 19 GiB free. The very
+  first image took 193 s while MIOpen searched kernels; turning MIOpen off (the YuE2 fix) silently
+  corrupts images, so it stays on. Details in [spike-results.md](spike-results.md).
+
+What cover art does not protect: a preview shows the whole picture at low resolution and can be
+screenshotted; the payment buys the full-size, unwatermarked file. Previews cost the provider GPU
+time before any payment, which the caps above bound.
 
 ## Refund paths
 
@@ -171,9 +233,20 @@ site 115 (vitest, plus `tsc --noEmit`), web 203 (vitest, plus `tsc`) and 9 Playw
 provider and fake node (2 more screenshot specs run with `MUCELENT_SCREENS=<dir>`). Broker and backend
 tests are in `broker/tests`.
 
+At the time of the cover art live run (2026-12-11): broker 185 (re-run for this document, 4 GPU
+tests deselected), provider 166, web 233 unit and 10 end-to-end. Each of the five cover art build
+tasks had an independent review; the payment code also had a security-focused review, which found
+one real gap (a key could be dropped for a payment that might still be held after a long node
+outage), fixed before go-live. A final whole-branch review returned "ready to merge".
+
+Not fixed yet: the same two latent patterns exist in the older song payment path. A node that
+stays unreachable is treated as "invoice unknown" after about 70 minutes, and there is a
+chained-error log path.
+
 ## Third-party code
 
 All Mucelent code was written fresh for the hackathon. Upstream packages and model weights are
-used as published, not copied: YuE2 (`yue2-infer`), Stable Audio 3, Fiber (`fnn`, `fiber-js`),
+used as published, not copied: YuE2 (`yue2-infer`), Stable Audio 3, FLUX.2 klein 4B (through
+diffusers), Fiber (`fnn`, `fiber-js`),
 CCC, Ollama, and the npm and PyPI packages listed in [third-party.md](third-party.md).
 ROCm problems and their fixes are in [rocm-notes.md](rocm-notes.md).
