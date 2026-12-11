@@ -193,3 +193,74 @@ async def test_failed_run_unloads_and_next_job_reloads(tmp_path, started):
     started(q)
     await drain(q, ids)
     assert rec.calls == ["song.load", "song.run", "song.unload", "song.load", "song.run", "song.unload"]
+
+
+GIB = 2**30
+
+
+def probe_of(values):
+    """A free-VRAM probe that returns each value in turn, then repeats the last one."""
+    seq = list(values)
+    seen = []
+
+    def probe():
+        v = seq.pop(0) if len(seq) > 1 else seq[0]
+        seen.append(v)
+        return v
+    probe.seen = seen
+    return probe
+
+
+def make_vram(tmp_path, probe, wait_s=0.2, **overrides):
+    rec = Recorder()
+    backends = {k: RecBackend(k, rec, **overrides.get(k, {})) for k in ("lyrics", "song", "instrumental")}
+    q = JobQueue(backends, tmp_path, vram_probe=probe, vram_need={"song": 12 * GIB},
+                 vram_wait_s=wait_s, vram_poll_s=0.01)
+    return q, rec
+
+
+async def test_loads_when_enough_vram_is_free(tmp_path, started):
+    q, rec = make_vram(tmp_path, probe_of([20 * GIB]))
+    ids = [q.submit("song", {})]
+    started(q)
+    await drain(q, ids)
+    assert q.status(ids[0]).state == "done" and rec.calls == ["song.load", "song.run"]
+
+
+async def test_waits_for_vram_to_free_up_before_loading(tmp_path, started):
+    probe = probe_of([4 * GIB, 4 * GIB, 13 * GIB])
+    q, rec = make_vram(tmp_path, probe, wait_s=5.0)
+    ids = [q.submit("song", {})]
+    started(q)
+    await drain(q, ids)
+    assert q.status(ids[0]).state == "done"
+    assert probe.seen[:3] == [4 * GIB, 4 * GIB, 13 * GIB]
+
+
+async def test_fails_the_job_without_loading_when_vram_never_frees(tmp_path, started):
+    q, rec = make_vram(tmp_path, probe_of([4 * GIB]))
+    ids = [q.submit("song", {}), q.submit("lyrics", {})]
+    started(q)
+    await drain(q, ids)
+    s = q.status(ids[0])
+    assert s.state == "failed"
+    assert "not enough free GPU memory" in s.error and "12.0 GiB" in s.error and "4.0 GiB" in s.error
+    assert "song.load" not in rec.calls
+    assert q.status(ids[1]).state == "done"  # a kind with no stated need is not held up
+
+
+async def test_a_loaded_model_is_not_checked_again(tmp_path, started):
+    probe = probe_of([20 * GIB, 1 * GIB])  # once loaded, the model's own use makes "free" small
+    q, rec = make_vram(tmp_path, probe)
+    ids = [q.submit("song", {}), q.submit("song", {})]
+    started(q)
+    await drain(q, ids)
+    assert [q.status(i).state for i in ids] == ["done", "done"] and len(probe.seen) == 1
+
+
+async def test_unreadable_vram_skips_the_check(tmp_path, started):
+    q, rec = make_vram(tmp_path, probe_of([None]))
+    ids = [q.submit("song", {})]
+    started(q)
+    await drain(q, ids)
+    assert q.status(ids[0]).state == "done"

@@ -10,6 +10,7 @@ from .backends.sa3 import Sa3Backend
 from .backends.text import TextBackend
 from .backends.yue2 import Yue2Backend
 from .fake import FakeBackend
+from .vram import GIB, free_vram_bytes
 
 KINDS = ("lyrics", "song", "instrumental")
 
@@ -25,6 +26,33 @@ def real_backends() -> dict:
     }
 
 
+# Free GPU memory each model needs before it is loaded, in GiB. Song and instrumental are the
+# peaks measured on the RX 7900 XTX (11.2 and 8.4 GiB, 2026-12-11) plus a margin. The text model
+# takes whatever is free (22.8 GiB measured) and Ollama spills the rest to the CPU, which is too
+# slow for a draft; 18 is a judgement, not a measurement.
+VRAM_NEED_GIB = {"lyrics": 18.0, "song": 12.0, "instrumental": 9.0}
+
+
+def vram_gate() -> dict:
+    """JobQueue options for the free-VRAM gate. MUCELENT_VRAM_CHECK=0 turns it off;
+    MUCELENT_VRAM_NEED_GIB="song=12,lyrics=18" overrides needs per kind (0 = unchecked)."""
+    if os.environ.get("MUCELENT_VRAM_CHECK", "1").strip() == "0":
+        return {}
+    need = dict(VRAM_NEED_GIB)
+    for part in filter(None, (p.strip() for p in os.environ.get("MUCELENT_VRAM_NEED_GIB", "").split(","))):
+        kind, _, value = part.partition("=")
+        if kind.strip() not in KINDS:
+            raise SystemExit(f"MUCELENT_VRAM_NEED_GIB: unknown kind {kind.strip()!r}")
+        try:
+            gib = float(value)
+        except ValueError:
+            raise SystemExit(f"MUCELENT_VRAM_NEED_GIB: {part!r} is not kind=number") from None
+        if gib < 0:
+            raise SystemExit(f"MUCELENT_VRAM_NEED_GIB: {part!r} is negative")
+        need[kind.strip()] = gib
+    return {"vram_probe": free_vram_bytes, "vram_need": {k: int(v * GIB) for k, v in need.items()}}
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="mucelent-broker")
     p.add_argument("--fake", action="store_true", help="use fake backends for every kind")
@@ -32,10 +60,10 @@ def main() -> None:
     p.add_argument("--port", type=int, default=8300)
     args = p.parse_args()
     if args.fake:
-        backends = {k: FakeBackend(k) for k in KINDS}
+        backends, gate = {k: FakeBackend(k) for k in KINDS}, {}
     else:
-        backends = real_backends()
-    uvicorn.run(create_app(backends, default_work_dir()), host=args.host, port=args.port)
+        backends, gate = real_backends(), vram_gate()
+    uvicorn.run(create_app(backends, default_work_dir(), **gate), host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 
 JobState = Literal["queued", "running", "done", "failed"]
 ERROR_MAX = 500
+GIB = 2**30
 RETENTION_S = 3600.0
 # Free/cheap text jobs; paid renders (song, instrumental) run ahead of them.
 LOW_PRIORITY_KINDS = frozenset({"lyrics"})
@@ -58,7 +59,10 @@ class JobQueue:
 
     def __init__(self, backends: dict[str, Backend], work_dir: Path,
                  retention_s: float = RETENTION_S,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 vram_probe: Callable[[], int | None] | None = None,
+                 vram_need: dict[str, int] | None = None,
+                 vram_wait_s: float = 120.0, vram_poll_s: float = 2.0):
         self._backends = backends
         self._work_dir = Path(work_dir)
         self._retention_s = retention_s
@@ -69,6 +73,11 @@ class JobQueue:
         self._wake = asyncio.Event()
         self._seq = itertools.count()
         self._loaded: str | None = None  # kind currently resident on the GPU
+        # Free-VRAM gate: before loading a kind listed in vram_need, wait until that much is free.
+        self._vram_probe = vram_probe
+        self._vram_need = dict(vram_need or {})
+        self._vram_wait_s = vram_wait_s
+        self._vram_poll_s = vram_poll_s
 
     def submit(self, kind: str, params: dict) -> str:
         if kind not in self._backends:
@@ -159,6 +168,32 @@ class JobQueue:
                 job.finished_at = self._clock()
                 self._running = None
 
+    async def _wait_for_vram(self, kind: str) -> None:
+        """Hold a model load until the GPU has room for it; give up after vram_wait_s.
+
+        Another program can hold GPU memory, and a just-unloaded model can take a moment to let
+        go. Loading into too little memory fails or spills over, so wait first. Kinds with no
+        stated need, and hosts whose free memory cannot be read, are not checked.
+        """
+        need = self._vram_need.get(kind)
+        if self._vram_probe is None or not need:
+            return
+        deadline = time.monotonic() + self._vram_wait_s
+        waiting = False
+        while True:
+            free = await asyncio.to_thread(self._vram_probe)
+            if free is None or free >= need:
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"not enough free GPU memory for {kind}: need {need / GIB:.1f} GiB, "
+                    f"{free / GIB:.1f} GiB free after waiting {self._vram_wait_s:.0f} s")
+            if not waiting:
+                waiting = True
+                log.warning("waiting for GPU memory before loading %s: need %.1f GiB, %.1f GiB free",
+                            kind, need / GIB, free / GIB)
+            await asyncio.sleep(self._vram_poll_s)
+
     async def _execute(self, job: _Job) -> Path:
         backend = self._backends[job.kind]
         if self._loaded != job.kind:
@@ -166,6 +201,7 @@ class JobQueue:
                 prev = self._backends[self._loaded]
                 self._loaded = None  # even if unload raises, treat GPU as empty
                 await asyncio.to_thread(prev.unload)
+            await self._wait_for_vram(job.kind)
             await asyncio.to_thread(backend.load)
             self._loaded = job.kind
         out_dir = self._work_dir / job.id

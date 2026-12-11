@@ -23,8 +23,9 @@ class SubmitBody(BaseModel):
     params: dict = Field(default_factory=dict)
 
 
-def create_app(backends: dict[str, Backend], work_dir: Path) -> FastAPI:
-    queue = JobQueue(backends, work_dir)
+def create_app(backends: dict[str, Backend], work_dir: Path, **queue_opts) -> FastAPI:
+    """queue_opts go to JobQueue (the free-VRAM gate: vram_probe, vram_need, vram_wait_s)."""
+    queue = JobQueue(backends, work_dir, **queue_opts)
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
