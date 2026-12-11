@@ -57,6 +57,18 @@ test("happy path idea to unlocked song", async ({ page, net }) => {
   await expect(page.getByText("10 credits left")).toBeVisible();
 });
 
+test("a chosen style preset's tags reach the draft's Style field", async ({ page, net }) => {
+  await open(page, net);
+  await page.getByLabel("Your idea").fill("a night drive through a sleeping city");
+  await page.getByLabel("Style").selectOption({ label: "Synthwave" });
+  await expect(page.getByText("Just describe what the song is about. The style is set.")).toBeVisible();
+  await page.getByRole("button", { name: "Write the draft" }).click();
+  await expect(page.getByRole("textbox", { name: "Style" })).toHaveValue(
+    "synthwave, nostalgic, driving mid-tempo, analog synths, gated drums, neon arpeggios, airy male vocal");
+  await page.getByRole("button", { name: "Change idea" }).click();
+  await expect(page.getByLabel("Style")).toHaveValue("electronic-synthwave");
+});
+
 test("iteration spends credits", async ({ page, net }) => {
   await open(page, net);
   await toPay(page);

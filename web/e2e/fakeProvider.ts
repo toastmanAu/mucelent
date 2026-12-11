@@ -297,16 +297,18 @@ class FakeProvider {
       const b = body(await c.req.json().catch(() => null), {
         idea: { type: "string", min: 1, max: 2000 }, kind: { type: "string", max: 20, oneOf: ["song", "instrumental"] },
         session: { type: "string", min: 1, max: 128 },
+        style: { type: "string", min: 1, max: 200, optional: true },
       });
       if (!b) return c.json({ detail: "validation error" }, 422);
       if (!this.cfg.kinds.includes(b["kind"] as "song")) return reason(c, 400, "unsupported_kind");
+      const preset = b["style"]?.trim(); // a chosen style preset comes back verbatim, like the real broker
       const used = this.drafts.get(b["session"]!) ?? 0;
       if (used >= DRAFTS_PER_SESSION) return reason(c, 429, "draft_limit");
       this.drafts.set(b["session"]!, used + 1);
       const idea = b["idea"]!;
       return c.json(b["kind"] === "song"
-        ? { lyrics: `[verse]\nDraft ${used + 1} about ${idea}\nCity lights are humming low\n\n[chorus]\nStay awake, stay awake`, style: "dream pop, female vocal, 96 bpm" }
-        : { lyrics: "", style: `ambient synth, slow pads, draft ${used + 1}` });
+        ? { lyrics: `[verse]\nDraft ${used + 1} about ${idea}\nCity lights are humming low\n\n[chorus]\nStay awake, stay awake`, style: preset || "dream pop, female vocal, 96 bpm" }
+        : { lyrics: "", style: preset ? `${preset}, draft ${used + 1}` : `ambient synth, slow pads, draft ${used + 1}` });
     });
 
     app.post(`${p}/requests`, async (c) => {

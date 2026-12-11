@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { DraftLimitError, getSessionId, ProviderClient, type Kind } from "../api/provider";
 import type { ProviderEntry } from "../state/flow";
-import { DRAFT_LIMIT_MESSAGE, draftErrorMessage } from "./Idea";
+import { DRAFT_LIMIT_MESSAGE, draftErrorMessage, presetStyle } from "./Idea";
 
 export interface DraftText { lyrics: string; style: string }
 
@@ -15,6 +15,8 @@ export const MAX_STYLE = 500;
 export interface DraftProps {
   idea: string;
   kind: Kind;
+  /** The style preset chosen on the idea screen ("" = none): a redraft keeps it. */
+  preset?: string;
   draft: DraftText;
   /** Who wrote the current draft. */
   draftBy: ProviderEntry;
@@ -26,7 +28,7 @@ export interface DraftProps {
   onNext: () => void;
 }
 
-export function Draft({ idea, kind, draft, draftBy, drafter, onChange, onLimit, onBack, onNext }: DraftProps) {
+export function Draft({ idea, kind, preset = "", draft, draftBy, drafter, onChange, onLimit, onBack, onNext }: DraftProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inflight = useRef<AbortController | null>(null);
@@ -41,7 +43,7 @@ export function Draft({ idea, kind, draft, draftBy, drafter, onChange, onLimit, 
     const ac = new AbortController();
     inflight.current = ac;
     try {
-      const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId(), ac.signal);
+      const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId(), ac.signal, presetStyle(preset, kind));
       if (ac.signal.aborted) return;
       onChange({ lyrics: d.lyrics, style: d.style }, drafter);
     } catch (e) {

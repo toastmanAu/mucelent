@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { FakeNode } from "./fiber/FakeNode";
@@ -42,6 +42,24 @@ describe("App", () => {
     render(<App node={new FakeNode()} fetchImpl={fetchList([info("<img src=x onerror=alert(1)>")])} openDb={freshDb()} />);
     expect(await screen.findByText("<img src=x onerror=alert(1)>")).toBeTruthy();
     expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("keeps the chosen style preset when going back from the draft", async () => {
+    const draftFetch = vi.fn(async () => new Response(JSON.stringify({ lyrics: "[verse]\nhi", style: "dream pop" })));
+    vi.stubGlobal("fetch", draftFetch);
+    try {
+      render(<App node={new FakeNode()} fetchImpl={fetchList([info("Night Owl Studio")])} openDb={freshDb()} />);
+      fireEvent.change(await screen.findByLabelText("Your idea"), { target: { value: "a night drive" } });
+      fireEvent.change(screen.getByLabelText("Style"), { target: { value: "indie-dream-pop" } });
+      await waitFor(() => expect((screen.getByRole("button", { name: "Write the draft" }) as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(screen.getByRole("button", { name: "Write the draft" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Change idea" }));
+      expect(((await screen.findByLabelText("Style")) as HTMLSelectElement).value).toBe("indie-dream-pop");
+      const body = JSON.parse((draftFetch.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
+      expect(body.style).toMatch(/^dream pop, ethereal/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("resumes an open request at Progress", async () => {

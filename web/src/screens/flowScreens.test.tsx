@@ -12,6 +12,7 @@ import { Idea, draftErrorMessage } from "./Idea";
 import { DraftFailedError, DraftTimeoutError, OpenLimitError, ProviderBusyError, ProviderHttpError } from "../api/provider";
 import { createErrorMessage, Pay } from "./Pay";
 import { creditTable, Providers } from "./Providers";
+import { presetById, STYLE_GROUPS, styleFor } from "../state/stylePresets";
 
 const FAST: Partial<NodeTiming> = { pollMs: 2, maxBackoffMs: 10, channelReadyTimeoutMs: 2_000, peerConnectTimeoutMs: 500 };
 const H = "0x" + "ab".repeat(32);
@@ -279,5 +280,73 @@ describe("provider cards", () => {
   });
   it("creditTable lists only the actions the provider prices, in a fixed order", () => {
     expect(creditTable(5, { lyrics: 1, song: 4 })).toBe("5 credits: song 4 · lyrics 1");
+  });
+});
+
+describe("style presets on the idea screen", () => {
+  const draftBodies = () => (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
+    .map(([, init]) => JSON.parse((init as RequestInit).body as string) as Record<string, unknown>);
+
+  function renderIdea(kind: "song" | "instrumental", preset: string) {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ lyrics: "[verse]\nhi", style: "s" })));
+    const onDrafted = vi.fn();
+    const onPreset = vi.fn();
+    render(<Idea idea="a night drive" kind={kind} preset={preset} directory={{ status: "ok", entries: [entry] }}
+      drafter={entry} allLimited={false} onIdea={() => {}} onKind={() => {}} onPreset={onPreset}
+      onDrafted={onDrafted} onLimit={() => {}} />);
+    return { onDrafted, onPreset };
+  }
+
+  it("renders a labelled Style select: Surprise me first, then one group per genre", () => {
+    renderIdea("song", "");
+    const select = screen.getByLabelText("Style") as HTMLSelectElement;
+    expect(select.id).toBe("style");
+    expect(select.options[0]!.text).toBe("Surprise me");
+    expect(select.options[0]!.value).toBe("");
+    const groups = [...select.querySelectorAll("optgroup")].map((g) => g.label);
+    expect(groups).toEqual(STYLE_GROUPS.map((g) => g.genre));
+    expect(select.options.length).toBe(1 + STYLE_GROUPS.flatMap((g) => g.presets).length);
+    expect(screen.queryByText("Just describe what the song is about. The style is set.")).toBeNull();
+  });
+
+  it("choosing a preset reports its id", () => {
+    const { onPreset } = renderIdea("song", "");
+    fireEvent.change(screen.getByLabelText("Style"), { target: { value: "rock-shoegaze" } });
+    expect(onPreset).toHaveBeenCalledWith("rock-shoegaze");
+  });
+
+  it("a chosen preset sends its tags (with the vocal part) in the draft request", async () => {
+    const { onDrafted } = renderIdea("song", "rock-shoegaze");
+    expect((screen.getByLabelText("Style") as HTMLSelectElement).value).toBe("rock-shoegaze");
+    expect(screen.getByText("Just describe what the song is about. The style is set.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Write the draft" }));
+    await waitFor(() => expect(onDrafted).toHaveBeenCalled());
+    expect(draftBodies()[0]!.style).toBe(styleFor(presetById("rock-shoegaze")!, "song"));
+    expect(String(draftBodies()[0]!.style)).toContain(presetById("rock-shoegaze")!.vocal!);
+  });
+
+  it("an instrumental sends the tags without the vocal part", async () => {
+    const { onDrafted } = renderIdea("instrumental", "rock-shoegaze");
+    fireEvent.click(screen.getByRole("button", { name: "Write the draft" }));
+    await waitFor(() => expect(onDrafted).toHaveBeenCalled());
+    expect(draftBodies()[0]!.style).toBe(presetById("rock-shoegaze")!.tags);
+    expect(String(draftBodies()[0]!.style)).not.toContain("vocal");
+  });
+
+  it("Surprise me sends no style field", async () => {
+    const { onDrafted } = renderIdea("song", "");
+    fireEvent.click(screen.getByRole("button", { name: "Write the draft" }));
+    await waitFor(() => expect(onDrafted).toHaveBeenCalled());
+    expect(draftBodies()[0]).not.toHaveProperty("style");
+  });
+
+  it("Draft's redraft keeps using the chosen preset", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ lyrics: "[verse]\nhi", style: "s" })));
+    const onChange = vi.fn();
+    render(<Draft idea="x" kind="song" preset="electronic-synthwave" draft={{ lyrics: "l", style: "s" }} draftBy={entry}
+      drafter={entry} onChange={onChange} onLimit={() => {}} onBack={() => {}} onNext={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Redraft" }));
+    await waitFor(() => expect(onChange).toHaveBeenCalled());
+    expect(draftBodies()[0]!.style).toBe(styleFor(presetById("electronic-synthwave")!, "song"));
   });
 });

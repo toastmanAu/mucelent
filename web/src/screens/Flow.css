@@ -9,14 +9,15 @@
 .back-row { display: flex; }
 
 /* inputs */
-.textarea, .input {
+.textarea, .input, .select {
   width: 100%; min-height: var(--touch-min); padding: var(--space-1-5); border-radius: var(--radius-control);
   border: 1.5px solid var(--color-border); background: var(--color-bg); color: var(--color-text);
   font: inherit; font-size: var(--text-base); line-height: var(--leading-body); resize: vertical;
 }
 .textarea.lyrics { font-family: var(--font-mono); font-size: var(--text-sm); line-height: var(--leading-small); }
-.textarea:focus-visible, .input:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-.field textarea + .help, .field input + .help { margin-top: var(--space-0-5); }
+.select { max-width: 100%; resize: none; cursor: pointer; }
+.textarea:focus-visible, .input:focus-visible, .select:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.field textarea + .help, .field input + .help, .field select + .help { margin-top: var(--space-0-5); }
 
 .choice { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .choice legend { padding: 0; margin-bottom: var(--space-1); }

@@ -26,7 +26,7 @@ from fastapi import FastAPI
 from fastapi import Request as HttpRequest
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import crypto
 from .broker_client import BrokerClient, BrokerError, JobNotFound, JobStatus
@@ -60,6 +60,7 @@ DRAFT_POLL_S = 0.5
 # Under Cloudflare's ~100 s origin timeout (HTTP 524), so the listener gets our 504 and the
 # draft is handed back (not counted) instead of an edge error.
 DRAFT_TIMEOUT_S = 90.0
+DRAFT_STYLE_MAX = 200  # the broker's STYLE_MAX
 
 OpenInvoice = str | tuple[str, int, str]  # song request id, or (request id, option, hash)
 
@@ -530,6 +531,15 @@ class DraftBody(_Body):
     kind: Literal["song", "instrumental"]
     # Accepted for older web builds; grants nothing. Drafts are limited per client address.
     session: str | None = Field(default=None, max_length=128)
+    # A style preset the listener chose: the model then writes only the lyrics (or a few extra tags).
+    style: str | None = Field(default=None, max_length=DRAFT_STYLE_MAX)
+
+    @field_validator("style")
+    @classmethod
+    def _one_printable_line(cls, v: str | None) -> str | None:
+        if v is not None and (not v.strip() or not v.isprintable()):
+            raise ValueError("style must be one non-empty line of printable characters")
+        return v
 
 
 class RequestBody(_Body):
@@ -602,6 +612,8 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
             params = {"idea": body.idea, "kind": body.kind}
             if body.kind == "song":
                 params["seconds"] = SONG_SECONDS
+            if body.style is not None:
+                params["style"] = body.style.strip()
             job = await broker.submit("lyrics", params)
             deadline = time.monotonic() + DRAFT_TIMEOUT_S
             while True:

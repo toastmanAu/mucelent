@@ -92,6 +92,16 @@ describe("ProviderClient", () => {
     expect(JSON.parse(init.body as string)).toEqual({ idea: "an idea", kind: "song", session: "sess-1" });
   });
 
+  it("draft sends a chosen style, and no style field when none is given", async () => {
+    const f = mockFetch(json({ lyrics: "[verse]\nhi", style: "synthwave, nostalgic" }));
+    await new ProviderClient(BASE).draft("an idea", "song", "sess-1", undefined, "synthwave, nostalgic");
+    const body = JSON.parse((f.mock.calls[0] as [string, RequestInit])[1].body as string);
+    expect(body).toEqual({ idea: "an idea", kind: "song", session: "sess-1", style: "synthwave, nostalgic" });
+    const g = mockFetch(json({ lyrics: "", style: "pop" }));
+    await new ProviderClient(BASE).draft("an idea", "instrumental", "s", undefined, "");
+    expect(Object.keys(JSON.parse((g.mock.calls[0] as [string, RequestInit])[1].body as string))).not.toContain("style");
+  });
+
   it("createRequest returns camelCase fields", async () => {
     mockFetch(json({ id: "r1", invoice_address: "fibt1abc", payment_hash: "0x" + "ab".repeat(32), amount_shannons: 100 }));
     const r = await new ProviderClient(BASE).createRequest({ idea: "a", kind: "song", lyrics: "", style: "x" });

@@ -300,8 +300,11 @@ export class ProviderClient {
     return parseInfo(await this.json("GET", "/info", undefined, signal));
   }
 
-  async draft(idea: string, kind: Kind, session: string, signal?: AbortSignal): Promise<Draft> {
-    const o = obj(await this.json("POST", "/drafts", { idea, kind, session }, signal, DRAFT_TIMEOUT_MS), "draft");
+  /** `style`: a chosen style preset's tags; the provider then asks the model for the words only. */
+  async draft(idea: string, kind: Kind, session: string, signal?: AbortSignal, style?: string): Promise<Draft> {
+    const body: Obj = { idea, kind, session };
+    if (style) body.style = style;
+    const o = obj(await this.json("POST", "/drafts", body, signal, DRAFT_TIMEOUT_MS), "draft");
     return { lyrics: str(o, "lyrics"), style: str(o, "style") };
   }
 

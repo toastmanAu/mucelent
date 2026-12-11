@@ -4,11 +4,14 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { DraftFailedError, DraftLimitError, getSessionId, ProviderBusyError, ProviderClient, ProviderError, ProviderHttpError, type Kind } from "../api/provider";
 import type { Directory } from "../App";
 import type { ProviderEntry } from "../state/flow";
+import { presetById, STYLE_GROUPS, styleFor } from "../state/stylePresets";
 import type { DraftText } from "./Draft";
 
 export interface IdeaProps {
   idea: string;
   kind: Kind;
+  /** Chosen style preset id; "" = Surprise me (the model picks the style). */
+  preset?: string;
   directory: Directory;
   /** First online provider that supports `kind` and still has drafts this session; null if none. */
   drafter: ProviderEntry | null;
@@ -16,6 +19,7 @@ export interface IdeaProps {
   allLimited: boolean;
   onIdea: (v: string) => void;
   onKind: (k: Kind) => void;
+  onPreset?: (id: string) => void;
   onDrafted: (d: DraftText, by: ProviderEntry) => void;
   /** The provider answered draft_limit: skip it for the rest of the session. */
   onLimit: (providerUrl: string) => void;
@@ -48,7 +52,13 @@ export function draftErrorMessage(e: unknown, name: string): string {
   return `${name} couldn't write a draft right now. Try again in a moment.`;
 }
 
-export function Idea({ idea, kind, directory, drafter, allLimited, onIdea, onKind, onDrafted, onLimit }: IdeaProps) {
+/** The draft's style for a preset id, or undefined for Surprise me / an unknown id. */
+export function presetStyle(id: string | undefined, kind: Kind): string | undefined {
+  const preset = id ? presetById(id) : undefined;
+  return preset ? styleFor(preset, kind) : undefined;
+}
+
+export function Idea({ idea, kind, preset = "", directory, drafter, allLimited, onIdea, onKind, onPreset, onDrafted, onLimit }: IdeaProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inflight = useRef<AbortController | null>(null);
@@ -63,7 +73,7 @@ export function Idea({ idea, kind, directory, drafter, allLimited, onIdea, onKin
     const ac = new AbortController();
     inflight.current = ac;
     try {
-      const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId(), ac.signal);
+      const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId(), ac.signal, presetStyle(preset, kind));
       if (ac.signal.aborted) return;
       onDrafted({ lyrics: d.lyrics, style: d.style }, drafter);
     } catch (e) {
@@ -92,6 +102,20 @@ export function Idea({ idea, kind, directory, drafter, allLimited, onIdea, onKin
           placeholder="A night drive through a sleeping city, windows down"
           onChange={(e) => onIdea(e.target.value)}
         />
+      </div>
+      <div className="field">
+        <label htmlFor="style">Style</label>
+        <select id="style" className="select" value={presetById(preset) ? preset : ""}
+          aria-describedby={presetById(preset) ? "style-help" : undefined}
+          onChange={(e) => onPreset?.(e.target.value)}>
+          <option value="">Surprise me</option>
+          {STYLE_GROUPS.map((g) => (
+            <optgroup key={g.genre} label={g.genre}>
+              {g.presets.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+            </optgroup>
+          ))}
+        </select>
+        {presetById(preset) && <p id="style-help" className="help">Just describe what the song is about. The style is set.</p>}
       </div>
       <fieldset className="choice">
         <legend className="label">Make it</legend>

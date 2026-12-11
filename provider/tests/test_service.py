@@ -264,6 +264,31 @@ async def test_draft_times_out_with_504(env, monkeypatch):
     assert r.status_code == 504
 
 
+async def test_draft_with_style_passes_stripped_style_to_broker(env):
+    style = "synthwave, nostalgic, analog synths, airy male vocal"
+    r = await env.client.post("/drafts", json={"idea": "rain", "kind": "song", "style": f"  {style} "})
+    assert r.status_code == 200, r.text
+    assert set(r.json()) == {"lyrics", "style"}
+    kind, params = env.broker.submitted[0]
+    assert kind == "lyrics" and params["style"] == style and params["idea"] == "rain"
+
+
+async def test_draft_without_style_sends_no_style_param(env):
+    for body in ({"idea": "rain", "kind": "song"}, {"idea": "rain", "kind": "song", "style": None}):
+        assert (await env.client.post("/drafts", json=body)).status_code == 200
+    assert all("style" not in params for _, params in env.broker.submitted)
+
+
+@pytest.mark.parametrize("style", ["", "   ", "a" * 201, "pop\nrock", "pop\rrock", "pop\x00", "pop\x1b[0m",
+                                   "pop\u2028rock", "pop\trock", 5, ["pop"]])
+async def test_bad_draft_style_is_refused_and_not_counted(env, style):
+    r = await env.client.post("/drafts", json={"idea": "rain", "kind": "song", "style": style})
+    assert r.status_code == 422
+    assert env.broker.submitted == []
+    for _ in range(env.cfg.drafts_per_ip_per_hour):
+        assert (await env.client.post("/drafts", json={"idea": "r", "kind": "song"})).status_code == 200
+
+
 def test_draft_deadline_is_inside_cloudflares_100_s_edge_timeout():
     # Through the tunnel the edge answers 524 after ~100 s; our 504 must come first.
     assert service.DRAFT_TIMEOUT_S <= 90
