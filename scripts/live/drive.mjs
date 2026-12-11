@@ -3,6 +3,8 @@
 //   node scripts/live/drive.mjs full   idea -> draft -> provider -> wallet/top-up -> channel -> pay -> unlock -> one iteration
 //   node scripts/live/drive.mjs drill  pay a second request, stop mucelent-broker mid-render, expect the refund copy,
 //                                      start the broker again, then one more request must unlock
+//   node scripts/live/drive.mjs cover  full song purchase, then Create cover art -> four previews -> unlock one (2 CKB)
+//                                      -> reload (it unlocks again without paying) -> unlock a second one
 // Env: SITE_URL (default http://127.0.0.1:8480), PROFILE, OUT (screenshots + console log), PROVIDER (button name).
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -113,6 +115,36 @@ async function iterate() {
   await snap("iteration");
 }
 
+const fullCover = () => page.getByAltText("Cover art, full size");
+async function unlockCover(n) {
+  await page.getByRole("button", { name: `Cover option ${n}` }).click();
+  const unlock = page.getByRole("button", { name: /^Unlock full size/ });
+  log(`cover ${n}: click ${await unlock.innerText()}`);
+  const t = Date.now();
+  await unlock.click();
+  await until(`cover ${n} unlocked`, () => fullCover().getAttribute("src", { timeout: 500 }).then((x) => !!x?.startsWith("blob:")).catch(() => false), 5 * 60_000);
+  log(`cover ${n}: unlock to decrypted image ${((Date.now() - t) / 1000).toFixed(1)} s`);
+  await snap(`cover-${n}-unlocked`);
+}
+
+async function covers() {
+  const create = page.getByRole("button", { name: "Create cover art" });
+  await until("cover card", () => visible(create), 60_000);
+  const t = Date.now();
+  log("click Create cover art");
+  await create.click();
+  await until("four previews", async () => (await page.getByRole("button", { name: /^Cover option \d$/ }).count()) === 4 &&
+    (await page.locator(".cover-grid img").evaluateAll((els) => els.length === 4 && els.every((e) => e.src.startsWith("blob:") && e.naturalWidth > 0))), 15 * 60_000);
+  log(`covers: create to four previews ${((Date.now() - t) / 1000).toFixed(1)} s`);
+  await snap("cover-previews");
+  await unlockCover(1);
+  log("reload");
+  await page.reload();
+  await until("cover 1 unlocks again after reload, no payment", () => fullCover().getAttribute("src", { timeout: 500 }).then((x) => !!x?.startsWith("blob:")).catch(() => false), 5 * 60_000);
+  await snap("cover-after-reload");
+  await unlockCover(3);
+}
+
 const systemctl = (verb, unit) => {
   log(`systemctl --user ${verb} ${unit}`);
   execFileSync("systemctl", ["--user", verb, unit], { stdio: "inherit" });
@@ -126,6 +158,12 @@ try {
     await snap("pay");
     await payAndRender();
     await iterate();
+  } else if (mode === "cover") {
+    await ideaToProvider("a lighthouse keeper watching the aurora over a cold sea");
+    await walletToPay();
+    await snap("pay");
+    await payAndRender();
+    await covers();
   } else if (mode === "drill") {
     await ideaToProvider("a lighthouse keeper who forgets the light one stormy night");
     await walletToPay();

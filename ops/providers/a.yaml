@@ -16,3 +16,4 @@ broker_url: "http://127.0.0.1:8300"
 data_dir: "/home/phill/.local/share/mucelent/provider-a"
 site_origin: "https://mucelent.wyltekindustries.com"
 extra_origins: ["http://127.0.0.1:8480"]
+cover_price_shannons: 200000000    # 2 CKB to unlock one cover at full size; 0 or absent = cover art off

@@ -13,6 +13,8 @@ allowance: 10                     # credits per paid request; the first render i
 costs: {song: 3, instrumental: 2, lyrics: 1}
 kinds: [song, instrumental]
 max_queue_eta_s: 1800             # refuse new invoices above this queue ETA
+cover_price_shannons: 200000000   # 2 CKB to unlock one cover image at full size; 0 or absent = cover art off
+covers_per_ip_per_hour: 6         # cover sets one client may start per hour
 broker_url: "http://127.0.0.1:8300"
 data_dir: "./data/provider-a"
 site_origin: "http://127.0.0.1:5173"
