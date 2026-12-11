@@ -19,7 +19,7 @@ def default_work_dir() -> Path:
 
 
 class SubmitBody(BaseModel):
-    kind: Literal["lyrics", "song", "instrumental"]
+    kind: Literal["lyrics", "song", "instrumental", "cover"]
     params: dict = Field(default_factory=dict)
 
 

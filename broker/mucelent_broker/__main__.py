@@ -6,31 +6,36 @@ import os
 import uvicorn
 
 from .app import create_app, default_work_dir
+from .backends.flux import FluxBackend
 from .backends.sa3 import Sa3Backend
 from .backends.text import TextBackend
 from .backends.yue2 import Yue2Backend
 from .fake import FakeBackend
 from .vram import GIB, free_vram_bytes
 
-KINDS = ("lyrics", "song", "instrumental")
+KINDS = ("lyrics", "song", "instrumental", "cover")
 
 
 def real_backends() -> dict:
     """GPU backends. Overrides: MUCELENT_TEXT_MODEL, MUCELENT_YUE2_MODEL (id or local path),
-    MUCELENT_SA3_WEIGHTS (local Stable Audio 3 weights dir), MUCELENT_VENV_ROOT."""
+    MUCELENT_SA3_WEIGHTS (local Stable Audio 3 weights dir), MUCELENT_FLUX_WEIGHTS (local
+    FLUX.2 klein 4B diffusers dir), MUCELENT_VENV_ROOT."""
     text_model = os.environ.get("MUCELENT_TEXT_MODEL")
     return {
         "lyrics": TextBackend(**({"model": text_model} if text_model else {})),
         "song": Yue2Backend(),  # reads MUCELENT_YUE2_MODEL and MUCELENT_VENV_ROOT itself
         "instrumental": Sa3Backend(),  # reads MUCELENT_SA3_WEIGHTS and MUCELENT_VENV_ROOT itself
+        "cover": FluxBackend(),  # reads MUCELENT_FLUX_WEIGHTS and MUCELENT_VENV_ROOT itself
     }
 
 
 # Free GPU memory each model needs before it is loaded, in GiB. Song and instrumental are the
 # peaks measured on the RX 7900 XTX (11.2 and 8.4 GiB, 2026-12-11) plus a margin. The text model
 # takes whatever is free (22.8 GiB measured) and Ollama spills the rest to the CPU, which is too
-# slow for a draft; 18 is a judgement, not a measurement.
-VRAM_NEED_GIB = {"lyrics": 18.0, "song": 12.0, "instrumental": 9.0}
+# slow for a draft; 18 is a judgement, not a measurement. Cover (FLUX.2 klein 4B, text encoder
+# moved off the GPU after each prompt) peaked at 17.38 GiB device-level over its baseline
+# (docs/spike-results.md, "Cover art spike", run D): rounded up to 18 plus 1 GiB.
+VRAM_NEED_GIB = {"lyrics": 18.0, "song": 12.0, "instrumental": 9.0, "cover": 19.0}
 
 
 def vram_gate() -> dict:

@@ -1,4 +1,4 @@
-"""Shared runner-side protocol for the GPU runners (yue2_runner/run.py, sa3_runner/run.py).
+"""Shared runner-side protocol for the GPU runners (yue2_runner, sa3_runner, flux_runner run.py).
 
 Each runner runs inside its own venv, so this module uses the standard library only. It is
 imported by path: the runner scripts put this directory on sys.path before importing it.

@@ -10,7 +10,9 @@ stdin/stdout:
   stdout, one per job:  {"id": str, "ok": true, "wav": path} or {"id": str, "ok": false, "error": msg}
 
 The runner logs to stderr, which is inherited. Subclasses supply the command, environment,
-parameter validation (`make_job`) and timeout formula (`default_run_timeout`).
+parameter validation (`make_job`) and timeout formula (`default_run_timeout`). A runner whose
+result is not one WAV names the job field its timeout scales with (`timeout_field`) and checks
+its own result (`check_result`).
 """
 from __future__ import annotations
 
@@ -45,6 +47,7 @@ class RunnerBackend:
     kind: str
     name: str                 # human name used in errors and logs, e.g. "YuE2"
     typical_s: int
+    timeout_field = "seconds"   # job field passed to run_timeout()
 
     def __init__(self, command: list[str], *, env: dict[str, str] | None = None,
                  ready_timeout_s: float = 900.0, run_timeout_s: float | None = None,
@@ -62,11 +65,22 @@ class RunnerBackend:
     # ------------------------------------------------------------ subclass hooks
 
     def make_job(self, params: dict, out_dir: Path) -> dict:
-        """Validate `params` and return the job (without "id"). Must include "out" and "seconds"."""
+        """Validate `params` and return the job (without "id"). Must include "out" and the
+        `timeout_field` ("seconds" unless the subclass says otherwise)."""
         raise NotImplementedError
 
     def default_run_timeout(self, seconds: int) -> float:
         raise NotImplementedError
+
+    def check_result(self, result: dict, job: dict) -> Path:
+        """The path of a successful job's output; raise BackendError if it is not there.
+
+        Default: one WAV file at the job's "out" path.
+        """
+        wav = Path(result.get("wav") or "")
+        if wav != Path(job["out"]) or not wav.is_file():
+            raise BackendError(f"{self.name} runner reported a missing WAV: {wav}")
+        return wav
 
     def base_env(self) -> dict[str, str]:
         """Environment added to os.environ for the runner; the `env=` argument wins over it."""
@@ -125,7 +139,7 @@ class RunnerBackend:
                 proc.stdin.write(json.dumps(job) + "\n")
                 proc.stdin.flush()
                 result = self._expect(lambda m: m.get("id") == job["id"] and "ok" in m,
-                                      self.run_timeout(job["seconds"]), "a result")
+                                      self.run_timeout(job[self.timeout_field]), "a result")
             except (BackendError, OSError, ValueError) as exc:  # ValueError: stdin closed by unload()
                 self._stop()
                 if isinstance(exc, BackendError):
@@ -133,10 +147,7 @@ class RunnerBackend:
                 raise BackendError(f"{self.name} runner exited: {exc}") from exc
         if not result["ok"]:
             raise BackendError(f"{self.name} failed: {result.get('error') or 'unknown error'}")
-        wav = Path(result.get("wav") or "")
-        if wav != Path(job["out"]) or not wav.is_file():
-            raise BackendError(f"{self.name} runner reported a missing WAV: {wav}")
-        return wav
+        return self.check_result(result, job)
 
     # ------------------------------------------------------------ internals
 

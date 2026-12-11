@@ -265,7 +265,7 @@ def test_broker_main_wires_instrumental_kind():
     assert isinstance(backends["instrumental"], Sa3Backend)
     assert backends["instrumental"].kind == "instrumental"
     assert backends["instrumental"].typical_s > 0
-    assert set(backends) == {"lyrics", "song", "instrumental"}
+    assert set(backends) == {"lyrics", "song", "instrumental", "cover"}
 
 
 # ------------------------------------------------------------------ runner helpers (no torch)

@@ -17,8 +17,9 @@ JobState = Literal["queued", "running", "done", "failed"]
 ERROR_MAX = 500
 GIB = 2**30
 RETENTION_S = 3600.0
-# Free/cheap text jobs; paid renders (song, instrumental) run ahead of them.
-LOW_PRIORITY_KINDS = frozenset({"lyrics"})
+# Free/cheap jobs (lyrics drafts, cover previews); paid renders (song, instrumental) run ahead
+# of them.
+LOW_PRIORITY_KINDS = frozenset({"lyrics", "cover"})
 
 
 class Backend(Protocol):
@@ -53,7 +54,7 @@ class _Job:
 
 
 class JobQueue:
-    # A lyrics job that has waited this long goes next, ahead of newer paid work, so a stream
+    # A low-priority (lyrics or cover) job that has waited this long goes next, ahead of newer paid work, so a stream
     # of paid renders can never starve it (a paid lyrics iteration rides on this kind too).
     LYRICS_MAX_WAIT_S = 120.0
 

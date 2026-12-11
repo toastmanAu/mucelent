@@ -264,3 +264,26 @@ async def test_unreadable_vram_skips_the_check(tmp_path, started):
     started(q)
     await drain(q, ids)
     assert q.status(ids[0]).state == "done"
+
+
+async def test_cover_is_low_priority_like_lyrics(tmp_path, started):
+    rec = Recorder()
+    backends = {k: RecBackend(k, rec) for k in ("lyrics", "song", "instrumental", "cover")}
+    q = JobQueue(backends, tmp_path)
+    ids = [q.submit("cover", {}), q.submit("song", {})]
+    started(q)
+    await drain(q, ids)
+    assert [c for c in rec.calls if c.endswith(".run")] == ["song.run", "cover.run"]
+
+
+async def test_aged_cover_job_is_not_starved(tmp_path):
+    clock = _Clock()
+    rec = Recorder()
+    backends = {k: RecBackend(k, rec) for k in ("lyrics", "song", "instrumental", "cover")}
+    q = JobQueue(backends, tmp_path, clock=clock)
+    cover = q.submit("cover", {})
+    clock.t += JobQueue.LYRICS_MAX_WAIT_S - 1
+    q.submit("song", {})
+    assert q.status(cover).queue_position == 2
+    clock.t += 1  # waited LYRICS_MAX_WAIT_S: it takes its turn ahead of newer paid work
+    assert q.status(cover).queue_position == 1
