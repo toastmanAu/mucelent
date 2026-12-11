@@ -339,14 +339,23 @@ What protects the host's GPU today:
 - **Recovery after a crash.** If a render fails (crash, out of memory, timeout), the queue treats
   the GPU as empty and loads the model afresh for the next job.
 
+- **Free-VRAM check before each load.** Before a model is loaded, the queue reads the GPU's free
+  memory (amdgpu sysfs counters) and waits, up to 120 s, until the model fits: 12 GiB for a song,
+  9 GiB for an instrumental, 18 GiB for the text model. If memory never frees, the job fails with
+  "not enough free GPU memory" and a paid listener is refunded. Live trial (2026-12-11): with
+  0.1 GiB free an instrumental waited, then rendered once the other model was released.
+  `MUCELENT_VRAM_NEED_GIB="song=14"` overrides a need; `MUCELENT_VRAM_CHECK=0` turns the check
+  off. On a GPU without those counters (for example NVIDIA) the check is skipped.
+
+Measured peak GPU memory on the RX 7900 XTX (device counters, 2026-12-11): text model 22.8 GiB
+(it takes what is free), song 11.2 GiB, 60 s instrumental 8.4 GiB.
+
 What is not in place:
 
 - **No batching.** Jobs are rendered one by one. Nothing groups several requests into one model pass.
-- **No free-VRAM check.** The broker assumes it owns the GPU. If another program holds VRAM (this
-  PC also runs other GPU software), a model load can fail. That fails safely (the listener is refunded),
-  but the queue does not look first or wait.
-- **No measured VRAM budget per model.** Only Stable Audio 3's peak is recorded (5.3 GiB, in
-  `rocm-notes.md`). YuE2 and the text model were not measured.
+- **The wait blocks the whole queue.** While one job waits for memory, jobs behind it wait too.
+- **The text model's 18 GiB floor is a judgement.** Below it Ollama spills to the CPU; how slow
+  that gets was not measured.
 - **One GPU.** Throughput is one render at a time: about 90 s per song plus model swaps.
 
 ### A permanent deployment needs a dedicated host
