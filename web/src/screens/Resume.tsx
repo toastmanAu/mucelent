@@ -1,6 +1,7 @@
 // "Your songs": every request this browser paid for that is still open — in progress, or
 // unlocked with credits left. Opening one re-unlocks it from the paying node (it persists its
-// payments); K is never stored here. Remove closes a row, after a confirm.
+// payments); K is never stored here. Remove closes a row, after a confirm, and only once its
+// payment is final: a held payment still settles when the render finishes, listed or not.
 
 import { useEffect, useMemo, useState } from "react";
 import { ProviderClient, type RequestView } from "../api/provider";
@@ -15,7 +16,7 @@ export interface ResumeProps {
   onNewSong: () => void;
 }
 
-type Status = { kind: "loading" } | { kind: "view"; view: RequestView } | { kind: "unknown" };
+export type Status = { kind: "loading" } | { kind: "view"; view: RequestView } | { kind: "unknown" };
 
 /** One line about a song, from the provider's view. Never echoes provider text. */
 export function songStatus(s: Status): string {
@@ -32,6 +33,14 @@ export function songStatus(s: Status): string {
     case "expired": return "Not rendered — your payment is being returned";
     default: return "In progress";
   }
+}
+
+/** Payment is final: taken (settled) or returned. Anything else may still take a held payment. */
+const FINAL_STATES = new Set(["settled", "cancelled", "expired"]);
+
+/** Whether a row may be removed. Unknown or unreadable states count as not final. */
+export function canRemove(s: Status): boolean {
+  return s.kind === "view" && FINAL_STATES.has(s.view.state);
 }
 
 function useStatuses(jobs: Job[]): Record<string, Status> {
@@ -71,7 +80,11 @@ export function Resume({ jobs, entries, onOpen, onRemove, onNewSong }: ResumePro
               <span className="meta">{songStatus(statuses[j.requestId] ?? { kind: "loading" })}</span>
               <span className="meta mono">{`Request ${j.requestId.slice(0, 8)}`}</span>
             </button>
-            {confirming === j.requestId ? (
+            {!canRemove(statuses[j.requestId] ?? { kind: "loading" }) ? (
+              statuses[j.requestId] === undefined ? null : (
+                <p className="help">You can remove this once it is finished or refunded. Removing it now would not stop the payment: you would still pay for it when it finishes.</p>
+              )
+            ) : confirming === j.requestId ? (
               <div className="confirm" role="group" aria-label="Confirm remove">
                 <p className="help">Remove this song from this browser? You won't be able to play it or use its remaining credits here again.</p>
                 <div className="actions">
