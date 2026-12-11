@@ -305,7 +305,7 @@ The browser opens 200 CKB channels (`DEFAULT_FUNDING_SHANNONS`) and the Wallet s
 v0.11.0-rc2 source: funding must cover the reserved capacity, i.e. the shutdown cell's occupied capacity
 (commitment-lock args) plus the 1 CKB minimum shutdown fee, about 100 CKB; and the providers only
 auto-accept at least `open_channel_auto_accept_min_ckb_funding_amount` = 100 CKB. 200 leaves about 100 CKB
-spendable, enough for several songs (3 to 5 CKB each). Live: the listener fnn opened 200 CKB to provider-b,
+spendable, enough for several songs (12 or 20 CKB each, by provider). Live: the listener fnn opened 200 CKB to provider-b,
 auto-accepted, `ChannelReady`, channel `0x45fa56df7951ad02fb9b72889325a0d3c23717a3f0656dfc83f2cfd5d47dac73`,
 funding tx `0x3f324acece338fbf18e492ed688a09fdafd3223675b8614fb2949b816d98c0d6` (block 23,344,028),
 listener on-chain 499.99999536 -> 299.99999072 CKB (200 CKB + 464 shannons fee). The I-5 payment above
