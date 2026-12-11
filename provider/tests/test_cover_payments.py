@@ -408,6 +408,33 @@ async def test_unreachable_node_past_stale_age_keeps_k_then_settles(cenv):
     assert cenv.rpc.settled == [(ph, k)] and _row(cenv, rid).state == "settled"
 
 
+async def test_an_unrelated_node_error_is_not_proof_the_invoice_is_gone(cenv):
+    """Only the node's measured "invoice not found" reply (fnn v0.11.0-rc2: code -32000,
+    message "invoice not found") lets K go. Any other answered error keeps it."""
+    rid = await _ready_set(cenv)
+    ph = (await _invoiced(cenv, rid, 0))["payment_hash"]
+    k = cenv.svc.covers.store.key(rid, 0)
+    cenv.rpc.invoices[ph] = "Received"  # paid, and the node answers with internal errors
+    cenv.rpc.refuse = {"invoice_status", "cancel", "settle"}
+    _stale(cenv)
+    for _ in range(3):
+        await cenv.svc.tick()
+    assert _row(cenv, rid).state == "invoiced" and cenv.svc.covers.store.key(rid, 0) == k
+    cenv.rpc.refuse = set()
+    await cenv.svc.tick()
+    assert cenv.rpc.settled == [(ph, k)] and _row(cenv, rid).state == "settled"
+
+
+async def test_the_nodes_not_found_reply_lets_a_stale_invoice_go(cenv):
+    rid = await _ready_set(cenv)
+    ph = (await _invoiced(cenv, rid, 0))["payment_hash"]
+    del cenv.rpc.invoices[ph]  # the node has no such invoice: status answers "invoice not found"
+    cenv.rpc.refuse = {"cancel"}
+    _stale(cenv)
+    await cenv.svc.tick()
+    assert _row(cenv, rid).state == "ready"
+
+
 async def test_stale_invoice_is_cancelled_before_k_is_forgotten(cenv):
     rid = await _ready_set(cenv)
     ph = (await _invoiced(cenv, rid, 0))["payment_hash"]

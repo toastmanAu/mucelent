@@ -76,6 +76,14 @@ def cover_prompt(r: Request) -> str:
     return prompt
 
 
+def _says_no_such_invoice(e: FiberRpcError) -> bool:
+    """True only for the node's own reply that it has no invoice for the hash. Measured on fnn
+    v0.11.0-rc2 (get_invoice with an unknown hash): code -32000, message "invoice not found".
+    The code is generic, so the message decides. Any other answered error (an internal error,
+    a node still starting) is not proof, and K is kept."""
+    return e.answered and "invoice not found" in e.message.lower()
+
+
 class CoverService:
     def __init__(self, cfg: ProviderConfig, broker: BrokerClient, requests: Store,
                  store: CoverStore, data_dir: Path, work_dir: Path, *,
@@ -424,8 +432,8 @@ class CoverService:
 
     async def _release(self, c: Cover) -> str:
         """Cancel the invoice. "released" once the node has provably let go of the hash: the
-        cancel succeeded, the invoice is Cancelled or Expired, or the node answered that it has
-        no such invoice. "paid" if it was settled. "held" otherwise (e.g. the node is down):
+        cancel succeeded, the invoice is Cancelled or Expired, or the node answered "invoice not
+        found". "paid" if it was settled. "held" otherwise (e.g. the node is down):
         keep K and try again later."""
         cancel_error = None
         try:
@@ -440,7 +448,7 @@ class CoverService:
             status = await self.rpc.invoice_status(c.payment_hash)
         except FiberRpcError as e:
             status_error = e
-        if status_error is not None and status_error.answered:
+        if status_error is not None and _says_no_such_invoice(status_error):
             return "released"  # the node itself says there is no such invoice
         if status in ("Cancelled", "Expired"):
             return "released"
