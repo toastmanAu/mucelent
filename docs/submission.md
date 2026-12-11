@@ -172,8 +172,8 @@ hash `0x50bf6bfa0ce1b3a6bc1c5c1993e73fb6619c1118aff08654d455f5903c0dd41e`, settl
 reloaded 20 s into the render; the app resumed after reconnecting and the song unlocked.
 Idea → unlocked in 181 s.
 
-Phone, public site (2026-12-11): Phill bought a song from Night Owl Studio on a phone over mobile
-data, at https://mucelent.wyltekindustries.com, with the in-browser node. Top-up
+Phone, public site (2026-12-11): Phill bought a song from Night Owl Studio on a phone, through
+the public site at https://mucelent.wyltekindustries.com, with the in-browser node. Top-up
 `0x0a8307e4d562f9f3d2c92f35a4d5ebc0eecfbf531d5ee85a71e826d6d0606249` (block 23,347,025), 20 CKB hold
 invoice settled, payment hash `0x6782c41b006687b789c1a3d79b1d65a44e3bb6cc42e466fbf18806810f725a44`.
 From the server logs: draft requested 12:01:55, top-up sent 12:02:32, paid request created
