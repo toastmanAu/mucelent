@@ -141,6 +141,13 @@ describe("JobGate", () => {
     expect(browser.calls).toEqual([]);
   });
 
+  it("an open song holds the link to its provider: it dials when the peer is not connected", async () => {
+    const browser = new FakeFiberStore();
+    const { unmount } = render(<JobGate job={job()} browserNode={new FakeNode(browser, FAST)} liveNode={null} db={null} entries={[entry]} onNewSong={() => {}} />);
+    await waitFor(() => expect(browser.calls.some((c) => c.method === "connect_peer")).toBe(true));
+    unmount();
+  });
+
   it("a browser-paid song with its key watches the browser node", async () => {
     const browser = new FakeFiberStore();
     render(<JobGate job={job()} browserNode={new FakeNode(browser, FAST)} liveNode={null} db={null} entries={[entry]} onNewSong={() => {}} />);

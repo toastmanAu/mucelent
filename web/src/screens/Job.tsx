@@ -13,6 +13,7 @@ import { sleep, type ListenerNode } from "../fiber/ListenerNode";
 import { affordable, firstIteration, jobPhase, type IterAction, type Job, type KeyState, type ProviderEntry } from "../state/flow";
 import type { RequestsDb } from "../state/requests";
 import { useLifetime } from "./lifetime";
+import { providerPeer } from "./walletMachine";
 import { Progress } from "./Progress";
 import { Song } from "./Song";
 
@@ -69,6 +70,17 @@ export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POL
   }, [client, info]);
   const coverEntry = useMemo<ProviderEntry | null>(
     () => entry ?? (info ? { info, url: job.providerUrl, online: true } : null), [entry, info, job.providerUrl]);
+
+  // Hold the link to the provider's node open while this screen is: an idle link gets dropped,
+  // and then the key cannot arrive and a cover payment must dial again first.
+  useEffect(() => {
+    if (!coverEntry) return;
+    const ac = new AbortController();
+    const peer = providerPeer(coverEntry.info);
+    // A provider with no usable address is skipped here: paying will say so.
+    if (peer) node.keepConnected(peer.pubkey, node.peerAddress(peer), ac.signal).catch(() => {});
+    return () => ac.abort();
+  }, [node, coverEntry]);
 
   // The provider's view, polled for as long as this screen is open (also after settle, so a cover
   // set that is making, or a cover being paid, shows up without a second poller).

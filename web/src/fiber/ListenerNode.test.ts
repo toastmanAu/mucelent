@@ -860,3 +860,34 @@ describe("waiting for a channel keeps the peer connected", () => {
     expect(dials()).toBe(3);
   });
 });
+
+describe("keepConnected (the song screen holds the provider link open)", () => {
+  it("dials when the link is down, leaves a live link alone, and stops when aborted", async () => {
+    let up = false;
+    const r = rpcFetch((m) => {
+      if (m === "connect_peer") { up = true; return {}; }
+      if (m === "list_peers") return { peers: up ? [{ pubkey: PROVIDER_A }] : [] };
+      return nodeInfo();
+    });
+    const dials = () => r.calls.filter((c) => c.method === "connect_peer").length;
+    const node = new RpcNode("http://127.0.0.1:8252", { fetch: r.fn, timing: FAST });
+    const ac = new AbortController();
+    const done = node.keepConnected(PROVIDER_A, WS_A, ac.signal, 5);
+    await vi.waitFor(() => expect(dials()).toBe(1));
+    await new Promise((res) => setTimeout(res, 40));
+    expect(dials()).toBe(1); // connected: no more dials
+    up = false; // the link drops
+    await vi.waitFor(() => expect(dials()).toBe(2));
+    ac.abort();
+    await done; // resolves, never rejects
+    const after = r.calls.length;
+    await new Promise((res) => setTimeout(res, 30));
+    expect(r.calls.length).toBe(after);
+  });
+
+  it("refuses an address the node cannot dial before starting", async () => {
+    const node = new RpcNode("http://127.0.0.1:8252", { fetch: rpcFetch(() => nodeInfo()).fn, timing: FAST });
+    await expect(node.keepConnected(PROVIDER_A, "/dns4/x.example/tcp/443/wss/p2p/Qmd2hMcQdjVPRgvaRkZ9Uvk2C8woD7G4mzV5cw8qhdbPrw", new AbortController().signal))
+      .rejects.toBeInstanceOf(UnsupportedTransportError);
+  });
+});

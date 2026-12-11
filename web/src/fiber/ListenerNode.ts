@@ -27,6 +27,7 @@ export const POLL_MS = 2_000;
 export const MAX_BACKOFF_MS = 10_000;
 export const CHANNEL_READY_TIMEOUT_MS = 5 * 60_000;
 export const PEER_CONNECT_TIMEOUT_MS = 30_000;
+export const KEEP_CONNECTED_MS = 10_000;
 export const CKB_TESTNET_CHAIN_HASH = "0x10639e0895502b5688a6be8cf69460d76541bfa4821629d86d62ba0aae3f9606";
 
 export interface NodeTiming {
@@ -86,6 +87,12 @@ export interface ListenerNode {
   openChannel(
     peerPubkey: string, wsAddr: string, fundingShannons?: bigint, signal?: AbortSignal, minLocalShannons?: bigint,
   ): Promise<void>;
+  /**
+   * Holds the link to a peer open until `signal` aborts: checks every `everyMs` and dials again
+   * if it dropped (an idle websocket through a proxy is closed after a minute or two). Resolves
+   * on abort; a failed check or dial is tried again next round. Rejects only for a bad address.
+   */
+  keepConnected(peerPubkey: string, wsAddr: string, signal: AbortSignal, everyMs?: number): Promise<void>;
   /** Decodes an invoice through this node (for showing "you are about to pay X CKB"). */
   inspectInvoice(invoice: string): Promise<InvoiceInfo>;
   /**
@@ -450,6 +457,15 @@ export abstract class FiberNodeBase implements ListenerNode {
       if (joined === null || joined >= minLocalShannons) return;
       if ((await this.listChannelsTo(peer)).some((c) => usable(c, minLocalShannons))) return;
       signal?.throwIfAborted();
+    }
+  }
+
+  async keepConnected(peerPubkey: string, wsAddr: string, signal: AbortSignal, everyMs = KEEP_CONNECTED_MS): Promise<void> {
+    const peer = normalizePubkey(peerPubkey);
+    const addr = this.nativeTransport ? validateNativeMultiaddr(wsAddr) : validateWsMultiaddr(wsAddr);
+    while (!signal.aborted) {
+      await this.redialIfDropped(peer, addr);
+      try { await sleep(everyMs, signal); } catch { return; }
     }
   }
 
