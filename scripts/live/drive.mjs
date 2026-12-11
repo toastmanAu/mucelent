@@ -140,6 +140,15 @@ async function covers() {
   await unlockCover(1);
   log("reload");
   await page.reload();
+  await afterReload();
+}
+
+// A reload lands on "Your songs": open the song again, then the paid cover must come back
+// from the node's stored key with no new payment, and a second cover must unlock.
+async function afterReload() {
+  const row = page.getByRole("button", { name: new RegExp(PROVIDER) });
+  await until("your songs", () => visible(row), 60_000);
+  await row.first().click();
   await until("cover 1 unlocks again after reload, no payment", () => fullCover().getAttribute("src", { timeout: 500 }).then((x) => !!x?.startsWith("blob:")).catch(() => false), 5 * 60_000);
   await snap("cover-after-reload");
   await unlockCover(3);
@@ -164,6 +173,8 @@ try {
     await snap("pay");
     await payAndRender();
     await covers();
+  } else if (mode === "cover-resume") {
+    await afterReload();
   } else if (mode === "drill") {
     await ideaToProvider("a lighthouse keeper who forgets the light one stormy night");
     await walletToPay();

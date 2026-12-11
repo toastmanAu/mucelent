@@ -101,10 +101,10 @@ describe("loadProviderUrls", () => {
     expect(() => loadProviderUrls(file('{"a":1}'))).toThrow();
     expect(() => loadProviderUrls(file('["file:///etc/passwd"]'))).toThrow();
   });
-  it("the committed seed file lists the two local providers", () => {
+  it("the committed seed file lists the two public providers", () => {
     expect(loadProviderUrls(new URL("../providers.json", import.meta.url).pathname)).toEqual([
-      "http://127.0.0.1:8500",
-      "http://127.0.0.1:8501",
+      "https://mucelent-a.wyltekindustries.com",
+      "https://mucelent-b.wyltekindustries.com",
     ]);
   });
 });
