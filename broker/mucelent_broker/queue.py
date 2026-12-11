@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import logging
 import time
@@ -169,4 +170,12 @@ class JobQueue:
             self._loaded = job.kind
         out_dir = self._work_dir / job.id
         out_dir.mkdir(parents=True, exist_ok=True)
-        return await asyncio.to_thread(backend.run, job.params, out_dir)
+        try:
+            return await asyncio.to_thread(backend.run, job.params, out_dir)
+        except Exception:
+            # A failed run may have killed the runner (crash, out of memory, timeout). Treat the
+            # GPU as empty so the next job of this kind loads afresh, and free whatever is left.
+            self._loaded = None
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(backend.unload)
+            raise

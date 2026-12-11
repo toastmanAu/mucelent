@@ -219,6 +219,9 @@ Roadmap, nearest first:
 2. **Several machines, several operators.** Package the provider (service, `fnn`, broker, setup
    scripts) so another GPU owner can run it, and get at least one provider running somewhere
    other than driveThree.
+   A permanent provider needs a dedicated GPU host: the demo shares a desktop PC. Buying one
+   (about AUD $6,000) costs the same as about a year of hiring a 32 GB GPU server (about AUD $500
+   a month). See [operating.md](operating.md#gpu-concurrency-memory-protection-and-hosting).
 3. **Provider reputation.** Listener ratings tied to settled payment hashes, so only paying
    listeners rate. Later, a provider deposit in the registry cell that can be lost for bad service.
 4. **Render first, then pay to unlock.** Once providers run on their own machines, render before

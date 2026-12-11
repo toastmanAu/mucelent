@@ -183,3 +183,13 @@ def test_queued_counts_by_kind(tmp_path):
     for k in ("lyrics", "lyrics", "song"):
         q.submit(k, {})
     assert q.queued_by_kind() == {"lyrics": 2, "song": 1}
+
+
+async def test_failed_run_unloads_and_next_job_reloads(tmp_path, started):
+    # A crashed or timed-out run leaves the runner dead; the queue must not go on believing the
+    # model is resident, or every later job of that kind fails with "runner is not loaded".
+    q, rec = make(tmp_path, song={"fail_run": True})
+    ids = [q.submit("song", {}), q.submit("song", {})]
+    started(q)
+    await drain(q, ids)
+    assert rec.calls == ["song.load", "song.run", "song.unload", "song.load", "song.run", "song.unload"]

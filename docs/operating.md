@@ -320,6 +320,53 @@ addresses with distinct node pubkeys, the second with `CF-Connecting-IP: 203.0.1
 1,000 CKB each. The second spent the first's still-unconfirmed change (`0xd1ecfeae…:1`): CCC's client
 tracks its own sent transactions, so a chained send does not pick spent change. No code change.
 
+## GPU concurrency, memory protection and hosting
+
+What protects the host's GPU today:
+
+- **One job at a time.** The broker has a single worker. Requests from both providers, however many
+  arrive together, wait in one queue; two models never render at once.
+- **One model in memory at a time.** Before a different kind of job runs, the previous model is
+  unloaded. YuE2 and Stable Audio 3 each run in their own subprocess, so ending the process frees
+  its VRAM for certain; the text model is unloaded from Ollama (`keep_alive: 0`).
+- **Paid work first.** Songs and instrumentals run before free lyric drafts; a draft waits at most
+  120 s before it takes its turn.
+- **Bounded queue.** A provider refuses new paid requests when the queue ETA passes 30 minutes,
+  refuses drafts when more than two are queued or the ETA passes 15 minutes, and holds at most 20
+  unpaid invoices (two per IP address).
+- **Timeouts and refunds.** Every load and render has a timeout; a stuck runner is killed with its
+  whole process group. A failed paid render cancels the invoice, so the listener is refunded.
+- **Recovery after a crash.** If a render fails (crash, out of memory, timeout), the queue treats
+  the GPU as empty and loads the model afresh for the next job.
+
+What is not in place:
+
+- **No batching.** Jobs are rendered one by one. Nothing groups several requests into one model pass.
+- **No free-VRAM check.** The broker assumes it owns the GPU. If another program holds VRAM (this
+  PC also runs other GPU software), a model load can fail. That fails safely (the listener is refunded),
+  but the queue does not look first or wait.
+- **No measured VRAM budget per model.** Only Stable Audio 3's peak is recorded (5.3 GiB, in
+  `rocm-notes.md`). YuE2 and the text model were not measured.
+- **One GPU.** Throughput is one render at a time: about 90 s per song plus model swaps.
+
+### A permanent deployment needs a dedicated host
+
+The demo runs on a shared desktop. A permanent provider needs a machine that runs nothing else on
+its GPU, so the queue's "I own the GPU" assumption holds and a listener's paid render is never
+competing with other work.
+
+Rough costs Phill gathered in December 2026 (AUD, not verified quotes):
+
+| Option | Cost |
+|---|---|
+| Buy: AMD Ryzen AI Max system, 128 GB shared memory | about $6,000 once |
+| Hire: server with a 32 GB GPU | about $500 a month |
+| Hire: server with 128 GB of GPU memory | about $2,500 a month |
+
+Buying pays for itself in about 12 months against the 32 GB hire, and in under 3 months against
+the 128 GB hire, before power and internet. Render speed on the Ryzen AI Max has not been
+measured; it uses an integrated GPU, so songs may take longer than on the RX 7900 XTX used here.
+
 ## Known limits
 
 - Public hostnames went live on 2026-12-11: `mucelent`, `mucelent-a` and `mucelent-b`
