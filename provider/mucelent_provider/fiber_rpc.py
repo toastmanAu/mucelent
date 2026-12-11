@@ -10,10 +10,14 @@ _STATUSES = frozenset(get_args(InvoiceStatus))
 
 
 class FiberRpcError(Exception):
-    def __init__(self, code: int, message: str):
+    """`answered` is True only for a JSON-RPC error reply: the node was reached and refused.
+    A transport failure, timeout or malformed response leaves it False."""
+
+    def __init__(self, code: int, message: str, *, answered: bool = False):
         super().__init__(f"fnn RPC error {code}: {message}")
         self.code = code
         self.message = message
+        self.answered = answered
 
 
 class FiberRpc:
@@ -35,7 +39,8 @@ class FiberRpc:
             raise FiberRpcError(-1, f"malformed response to {method}")
         err = body.get("error")
         if err is not None:
-            raise FiberRpcError(int(err.get("code", -1)), str(err.get("message", "")))
+            raise FiberRpcError(int(err.get("code", -1)), str(err.get("message", "")),
+                                answered=True)
         if "result" not in body:
             raise FiberRpcError(-1, f"response to {method} has no result")
         return body["result"]

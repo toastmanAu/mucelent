@@ -125,3 +125,20 @@ async def test_http_failure_raises_fiber_error():
     respx.post(URL).mock(return_value=httpx.Response(500, text="boom"))
     with pytest.raises(FiberRpcError):
         await FiberRpc(URL, None).node_info()
+
+
+@respx.mock
+async def test_error_reply_is_answered_transport_failure_is_not():
+    respx.post(URL).mock(return_value=httpx.Response(
+        200, json={"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "not found"}}))
+    with pytest.raises(FiberRpcError) as answered:
+        await FiberRpc(URL, None).invoice_status(HASH)
+    assert answered.value.answered is True and answered.value.code == -32000
+    respx.post(URL).mock(side_effect=httpx.ConnectError("refused"))
+    with pytest.raises(FiberRpcError) as down:
+        await FiberRpc(URL, None).invoice_status(HASH)
+    assert down.value.answered is False
+    respx.post(URL).mock(return_value=httpx.Response(200, json={"jsonrpc": "2.0", "id": 1}))
+    with pytest.raises(FiberRpcError) as malformed:  # not a reply about the invoice
+        await FiberRpc(URL, None).invoice_status(HASH)
+    assert malformed.value.answered is False

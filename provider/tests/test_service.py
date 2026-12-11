@@ -23,11 +23,14 @@ class FakeRpc:
         self.created: list[dict] = []
         self.settled: list[tuple[str, bytes]] = []
         self.cancelled: list[str] = []
-        self.fail: set[str] = set()
+        self.fail: set[str] = set()  # unreachable: a transport failure
+        self.refuse: set[str] = set()  # the node answers with a JSON-RPC error
 
     def _maybe_fail(self, name):
         if name in self.fail:
             raise FiberRpcError(-1, f"{name} unavailable")
+        if name in self.refuse:
+            raise FiberRpcError(-32000, f"{name} refused", answered=True)
 
     async def new_hold_invoice(self, amount_shannons, payment_hash, description, expiry_s):
         self._maybe_fail("new_hold_invoice")
@@ -39,7 +42,7 @@ class FakeRpc:
     async def invoice_status(self, payment_hash):
         self._maybe_fail("invoice_status")
         if payment_hash not in self.invoices:
-            raise FiberRpcError(-32000, "invoice not found")
+            raise FiberRpcError(-32000, "invoice not found", answered=True)
         return self.invoices[payment_hash]
 
     async def settle(self, payment_hash, preimage):

@@ -9,7 +9,6 @@ with K. K never leaves this process before that settle.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import re
 import time
@@ -85,7 +84,7 @@ class CoverService:
                  rpc: FiberRpc, redact: Callable[[str, bytes], str],
                  open_refusal: Callable[[str], str | None],
                  note_open: Callable[[str, str, int, str], None],
-                 invoice_expiry_s: int, stale_invoice_s: float):
+                 invoice_expiry_s: int, stale_invoice_s: float, lock: asyncio.Lock):
         self.cfg, self.broker, self.requests, self.store = cfg, broker, requests, store
         self.data_dir, self.work_dir = data_dir, work_dir
         self._write_atomic, self._url = write_atomic, url
@@ -94,6 +93,11 @@ class CoverService:
         self._open_refusal, self._note_open = open_refusal, note_open
         self.invoice_expiry_s, self.stale_invoice_s = invoice_expiry_s, stale_invoice_s
         self._wall = time.time  # same clock as the store's invoiced_at
+        # The service's tick lock: row writes for a new invoice happen under it, node calls not.
+        self._lock = lock
+        # (request id, option) -> the result of the node call in flight for it. A second caller
+        # gets the first one's result; the payment pass leaves the row alone meanwhile.
+        self._issuing: dict[tuple[str, int], asyncio.Future] = {}
         self._jobs: dict[str, str] = {}  # request id -> broker job of the set being made
         self._starting: set[str] = set()  # set started, broker job not yet submitted
         self._quota = SlidingQuota(cfg.covers_per_ip_per_hour)
@@ -216,23 +220,57 @@ class CoverService:
     async def invoice(self, rid: str, idx: str, client: str) -> dict:
         """The hold invoice for one option: made once, and returned again while it is open.
 
-        The caller holds the service's tick lock, so two calls for one option cannot both find
-        it `ready`, and the payment pass never sees a row half way through this.
+        An open invoice is answered without the tick lock. A new one is prepared (K, blob, row)
+        under the tick lock, which is released before the node is asked; a call that arrives
+        while the node call is in flight receives that call's result.
         """
+        i = self._checked(rid, idx)
+        c = self.store.get(rid, i)
+        if c.state == "invoiced" and c.invoice_address is not None:
+            return self._invoice_body(c)
+        key = (rid, i)
+        async with self._lock:
+            pending = self._issuing.get(key)
+            if pending is None:
+                c = await self._prepare(rid, i, client)
+                if c.invoice_address is not None:  # issued while this call waited for the lock
+                    return self._invoice_body(c)
+                pending = asyncio.get_running_loop().create_future()
+                self._issuing[key] = pending
+                mine = True
+            else:
+                mine = False
+        if not mine:
+            return await asyncio.shield(pending)
+        try:
+            body = await self._issue(c)
+        except BaseException as e:  # waiters always get an answer, even if this call is cancelled
+            refused = e if isinstance(e, CoverRefused) else CoverRefused(502, "fiber_unavailable")
+            pending.set_exception(refused)
+            pending.exception()  # retrieved: no "never retrieved" warning when nobody waits
+            raise
+        finally:
+            del self._issuing[key]
+        pending.set_result(body)
+        return body
+
+    def _checked(self, rid: str, idx: str) -> int:
         if not self.enabled or not _INDEX.fullmatch(idx):
             raise CoverRefused(404, "not_found")
-        i = int(idx)
         try:
             self.requests.get(rid)
         except NotFound:
             raise CoverRefused(404, "not_found") from None
         if self.store.set_state(rid) != "ready":
             raise CoverRefused(409, "not_ready")
+        return int(idx)
+
+    async def _prepare(self, rid: str, i: int, client: str) -> Cover:
+        """Under the tick lock: the row to issue, invoiced with K, its hash and the blob. A row
+        already invoiced (with or without an address) is returned as it is."""
         c = self.store.get(rid, i)
         if c.state == "invoiced":
-            if c.invoice_address is None:  # died after storing K, before the node answered
-                return await self._issue(c)
-            return self._invoice_body(c)
+            return c  # no address: died after storing K, or the node was unreachable
         if c.state != "ready":
             raise CoverRefused(409, "not_ready")
         self._check_open(client)
@@ -248,12 +286,11 @@ class CoverService:
             blob_path.unlink(missing_ok=True)
             raise
         # 2. ... then K, its hash and the blob are stored together, before the node is asked
-        #    (no await between the check above and this write) ...
+        #    (no await between the check above and this write). 3. is _issue, outside the lock.
         self.store.set_invoice(rid, i, k, ph, blob_path)
         del k
         self._note_open(client, rid, i, ph)
-        # 3. ... then the hold invoice; its address is stored last.
-        return await self._issue(self.store.get(rid, i))
+        return self.store.get(rid, i)
 
     def _check_open(self, client: str) -> None:
         reason = self._open_refusal(client)
@@ -264,15 +301,22 @@ class CoverService:
         self._write_atomic(dest, crypto.encrypt_song(k, plain.read_bytes()), self.work_dir)
 
     async def _issue(self, c: Cover) -> dict:
+        """Ask the node for the hold invoice; store its address. On failure K is forgotten only
+        once the node has let go of the hash (it may have made the invoice after all); if it
+        cannot be reached the row stays invoiced with no address, for a repeat call or the
+        payment pass."""
+        failed = None
         try:
             addr = await self.rpc.new_hold_invoice(self.cfg.cover_price_shannons, c.payment_hash,
                                                    INVOICE_DESCRIPTION, self.invoice_expiry_s)
         except FiberRpcError as e:
-            log.warning("new_hold_invoice failed for cover %s/%d: %s", c.request_id, c.index, e)
-            self._back_to_ready(c)
-            with contextlib.suppress(FiberRpcError):  # in case it was created after all
-                await self.rpc.cancel(c.payment_hash)
-            raise CoverRefused(502, "fiber_unavailable") from None
+            failed = e
+        if failed is not None:
+            log.warning("new_hold_invoice failed for cover %s/%d: %s",
+                        c.request_id, c.index, failed)
+            if await self._release(c) == "released":
+                self._back_to_ready(c)
+            raise CoverRefused(502, "fiber_unavailable")
         self.store.set_invoice_address(c.request_id, c.index, addr)
         return self._invoice_body(self.store.get(c.request_id, c.index))
 
@@ -295,21 +339,33 @@ class CoverService:
 
     async def _payment_pass(self) -> None:
         for c in self.store.list_in({"invoiced"}):
+            if (c.request_id, c.index) in self._issuing:  # its node call is still in flight
+                continue
             try:
                 await self._on_invoiced(c)
             except Exception:
                 log.exception("cover payment pass failed for %s/%d", c.request_id, c.index)
 
     async def _on_invoiced(self, c: Cover) -> None:
+        status, unknown = None, None
         try:
             status = await self.rpc.invoice_status(c.payment_hash)
         except FiberRpcError as e:
-            if self._wall() - (c.invoiced_at or 0.0) > self.stale_invoice_s:
+            unknown = e
+        if unknown is not None:
+            if self._wall() - (c.invoiced_at or 0.0) <= self.stale_invoice_s:
+                log.warning("invoice_status failed for cover %s/%d: %s",
+                            c.request_id, c.index, unknown)
+                return
+            # Unknown long after creation. A payment may still be held if the node is merely
+            # unreachable: K is forgotten only once the node has let go of the hash.
+            released = await self._release(c)
+            if released == "released":
                 log.warning("invoice for cover %s/%d unknown long after creation; back to ready",
                             c.request_id, c.index)
                 self._back_to_ready(c)
-            else:
-                log.warning("invoice_status failed for cover %s/%d: %s", c.request_id, c.index, e)
+            elif released == "paid":
+                self._mark_settled(c)
             return
         if status == "Received":
             await self._settle(c)
@@ -328,20 +384,25 @@ class CoverService:
                       c.request_id, c.index)
             await self._give_up(c)
             return
+        settle_error = None
         try:
             await self.rpc.settle(c.payment_hash, k)
-        except Exception as e:  # any error text may echo the preimage: redact, never re-raise
-            log.warning("settle failed for cover %s/%d: %s", c.request_id, c.index,
-                        self._redact(str(e), k))
-            status = await self._status_or_none(c)
-            if status == "Paid":
-                self._mark_settled(c)
-            elif status in ("Expired", "Cancelled"):
-                self._back_to_ready(c)
-            elif self.store.bump_settle_failures(c.request_id, c.index) >= MAX_SETTLE_FAILURES:
-                await self._give_up(c)
+        except Exception as e:  # any error text may echo the preimage: keep only a redaction
+            settle_error = self._redact(str(e), k)
+        del k
+        if settle_error is None:
+            self._mark_settled(c)
             return
-        self._mark_settled(c)
+        # Outside the except block, so nothing raised from here on can chain the unredacted
+        # error into a logged traceback.
+        log.warning("settle failed for cover %s/%d: %s", c.request_id, c.index, settle_error)
+        status = await self._status_or_none(c)
+        if status == "Paid":
+            self._mark_settled(c)
+        elif status in ("Expired", "Cancelled"):
+            self._back_to_ready(c)
+        elif self.store.bump_settle_failures(c.request_id, c.index) >= MAX_SETTLE_FAILURES:
+            await self._give_up(c)
 
     def _blob_opens(self, c: Cover, k: bytes) -> bool:
         if c.blob_path is None:
@@ -355,20 +416,39 @@ class CoverService:
     async def _give_up(self, c: Cover) -> None:
         """Cancel the hold (the payer is refunded) and offer the option again with a new key.
         K is kept until the node has let go of the payment."""
+        released = await self._release(c)
+        if released == "released":
+            self._back_to_ready(c)
+        elif released == "paid":
+            self._mark_settled(c)
+
+    async def _release(self, c: Cover) -> str:
+        """Cancel the invoice. "released" once the node has provably let go of the hash: the
+        cancel succeeded, the invoice is Cancelled or Expired, or the node answered that it has
+        no such invoice. "paid" if it was settled. "held" otherwise (e.g. the node is down):
+        keep K and try again later."""
+        cancel_error = None
         try:
             await self.rpc.cancel(c.payment_hash)
         except FiberRpcError as e:
-            status = await self._status_or_none(c)
-            if status == "Paid":
-                self._mark_settled(c)
-            elif status in ("Expired", "Cancelled"):
-                self._back_to_ready(c)
-            else:
-                log.warning("cancel failed for cover %s/%d: %s; will retry",
-                            c.request_id, c.index, e)
-            return
-        log.info("cancelled cover invoice %s/%d; held payment released", c.request_id, c.index)
-        self._back_to_ready(c)
+            cancel_error = e
+        if cancel_error is None:
+            log.info("cancelled cover invoice %s/%d", c.request_id, c.index)
+            return "released"
+        status, status_error = None, None
+        try:
+            status = await self.rpc.invoice_status(c.payment_hash)
+        except FiberRpcError as e:
+            status_error = e
+        if status_error is not None and status_error.answered:
+            return "released"  # the node itself says there is no such invoice
+        if status in ("Cancelled", "Expired"):
+            return "released"
+        if status == "Paid":
+            return "paid"
+        log.warning("cancel failed for cover %s/%d: %s; will retry",
+                    c.request_id, c.index, cancel_error)
+        return "held"
 
     async def _status_or_none(self, c: Cover) -> str | None:
         try:

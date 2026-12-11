@@ -228,7 +228,7 @@ async def test_blob_that_k_cannot_open_is_never_settled(cenv):
 
 async def test_node_failure_on_invoice_leaves_cover_ready(cenv):
     rid = await _ready_set(cenv)
-    cenv.rpc.fail = {"new_hold_invoice"}
+    cenv.rpc.refuse = {"new_hold_invoice"}  # the node answered: no invoice was made
     r = await _invoice(cenv, rid, 0)
     assert r.status_code == 502 and r.json() == {"reason": "fiber_unavailable"}
     row = _row(cenv, rid)
@@ -238,7 +238,7 @@ async def test_node_failure_on_invoice_leaves_cover_ready(cenv):
     assert len(cenv.rpc.cancelled) == 1  # best effort, in case it was made after all
     assert not _blob(cenv, rid).exists()
     assert cenv.svc.open_invoices_of("127.0.0.1") == 0
-    cenv.rpc.fail = set()
+    cenv.rpc.refuse = set()
     body = await _invoiced(cenv, rid, 0)
     assert body["payment_hash"] != cenv.rpc.cancelled[0]
 
@@ -367,3 +367,130 @@ async def test_k_hash_and_blob_are_stored_before_the_node_is_asked(cenv):
     cenv.rpc.new_hold_invoice = checking
     await _invoiced(cenv, rid, 0)
     assert seen == {"state": "invoiced", "hash_ok": True, "stored_hash": True, "blob_ok": True}
+
+
+async def test_unreachable_node_on_invoice_keeps_k_until_the_node_lets_go(cenv):
+    rid = await _ready_set(cenv)
+    cenv.rpc.fail = {"new_hold_invoice", "cancel", "invoice_status"}  # the node is down
+    r = await _invoice(cenv, rid, 0)
+    assert r.status_code == 502 and r.json() == {"reason": "fiber_unavailable"}
+    row = _row(cenv, rid)
+    assert row.state == "invoiced" and row.invoice_address is None
+    k = cenv.svc.covers.store.key(rid, 0)  # the invoice may exist: K is kept
+    assert crypto.payment_hash(k) == row.payment_hash and _blob(cenv, rid).exists()
+    await cenv.svc.tick()
+    assert _row(cenv, rid).state == "invoiced"
+    cenv.rpc.fail = set()  # back: the repeat call makes the invoice for the same hash
+    body = await _invoiced(cenv, rid, 0)
+    assert body["payment_hash"] == row.payment_hash
+    cenv.rpc.invoices[row.payment_hash] = "Received"
+    await cenv.svc.tick()
+    assert cenv.rpc.settled == [(row.payment_hash, k)] and _row(cenv, rid).state == "settled"
+
+
+def _stale(env):
+    env.svc.covers._wall = lambda: time.time() + service.STALE_INVOICE_S + 1
+
+
+async def test_unreachable_node_past_stale_age_keeps_k_then_settles(cenv):
+    rid = await _ready_set(cenv)
+    ph = (await _invoiced(cenv, rid, 0))["payment_hash"]
+    k = cenv.svc.covers.store.key(rid, 0)
+    cenv.rpc.invoices[ph] = "Received"  # paid, but the node cannot be reached
+    cenv.rpc.fail = {"invoice_status", "cancel", "settle"}
+    _stale(cenv)
+    for _ in range(3):
+        await cenv.svc.tick()
+    assert _row(cenv, rid).state == "invoiced"
+    assert cenv.svc.covers.store.key(rid, 0) == k and _blob(cenv, rid).exists()
+    cenv.rpc.fail = set()
+    await cenv.svc.tick()
+    assert cenv.rpc.settled == [(ph, k)] and _row(cenv, rid).state == "settled"
+
+
+async def test_stale_invoice_is_cancelled_before_k_is_forgotten(cenv):
+    rid = await _ready_set(cenv)
+    ph = (await _invoiced(cenv, rid, 0))["payment_hash"]
+    cenv.rpc.fail = {"invoice_status"}  # status unreadable, but cancel works
+    _stale(cenv)
+    await cenv.svc.tick()
+    assert cenv.rpc.cancelled == [ph] and _row(cenv, rid).state == "ready"
+
+
+async def test_settle_error_never_chains_k_into_a_later_traceback(cenv, caplog, monkeypatch):
+    caplog.set_level("DEBUG")
+    rid = await _ready_set(cenv)
+    ph = (await _invoiced(cenv, rid, 0))["payment_hash"]
+    k = cenv.svc.covers.store.key(rid, 0)
+    cenv.rpc.invoices[ph] = "Received"
+
+    async def echoing(payment_hash, preimage):
+        raise FiberRpcError(-1, f"rejected preimage 0x{preimage.hex()} ({preimage.hex().upper()})")
+
+    def broken_bump(rid_, idx):
+        raise RuntimeError("database is locked")
+
+    cenv.rpc.settle = echoing
+    monkeypatch.setattr(cenv.svc.covers.store, "bump_settle_failures", broken_bump)
+    await cenv.svc.tick()
+    traced = [r for r in caplog.records if r.exc_info]
+    assert traced, "the follow-up failure is logged with its traceback"
+    import logging
+    formatted = caplog.text + "".join(logging.Formatter().formatException(r.exc_info)
+                                      for r in traced)
+    assert "database is locked" in formatted
+    assert k.hex() not in formatted.lower() and repr(k) not in formatted
+
+
+async def test_slow_node_call_does_not_block_the_tick_and_is_skipped_by_it(cenv):
+    rid = await _ready_set(cenv)
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = cenv.rpc.new_hold_invoice
+
+    async def slow(*args):
+        entered.set()
+        await release.wait()
+        return await real(*args)
+
+    cenv.rpc.new_hold_invoice = slow
+    first = asyncio.create_task(_invoice(cenv, rid, 0))
+    await asyncio.wait_for(entered.wait(), 5)
+    second = asyncio.create_task(_invoice(cenv, rid, 0))  # waits for the first one's result
+    _stale(cenv)  # even past the stale age, a row being issued is left alone
+    cenv.rpc.fail = {"invoice_status"}
+    await asyncio.wait_for(cenv.svc.tick(), 5)  # the tick is not blocked by the node call
+    assert _row(cenv, rid).state == "invoiced" and cenv.rpc.cancelled == []
+    cenv.rpc.fail = set()
+    release.set()
+    a, b = await first, await second
+    assert a.status_code == b.status_code == 200 and a.json() == b.json()
+    assert len(cenv.rpc.created) == 1
+
+
+async def test_repeat_for_an_open_invoice_does_not_wait_for_the_tick(cenv):
+    rid = await _ready_set(cenv)
+    body = await _invoiced(cenv, rid, 0)
+    async with cenv.svc._tick_lock:  # a long tick in progress
+        r = await asyncio.wait_for(_invoice(cenv, rid, 0), 5)
+    assert r.status_code == 200 and r.json() == body
+
+
+async def test_waiting_caller_is_answered_when_the_first_caller_is_cancelled(cenv):
+    rid = await _ready_set(cenv)
+    entered = asyncio.Event()
+
+    async def hangs(*args):
+        entered.set()
+        await asyncio.Event().wait()
+
+    cenv.rpc.new_hold_invoice = hangs
+    first = asyncio.create_task(cenv.svc.covers.invoice(rid, "0", "127.0.0.1"))
+    await asyncio.wait_for(entered.wait(), 5)
+    second = asyncio.create_task(_invoice(cenv, rid, 0))
+    await asyncio.sleep(0.01)
+    first.cancel()
+    r = await asyncio.wait_for(second, 5)
+    assert r.status_code == 502 and r.json() == {"reason": "fiber_unavailable"}
+    row = _row(cenv, rid)  # K kept: the node may have made the invoice
+    assert row.state == "invoiced" and row.invoice_address is None
+    assert cenv.svc.covers._issuing == {}

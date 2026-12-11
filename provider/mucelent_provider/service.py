@@ -121,7 +121,7 @@ class ProviderService:
                                    rpc=rpc, redact=_redact, open_refusal=self.open_refusal,
                                    note_open=self.note_open_cover,
                                    invoice_expiry_s=INVOICE_EXPIRY_S,
-                                   stale_invoice_s=STALE_INVOICE_S)
+                                   stale_invoice_s=STALE_INVOICE_S, lock=self._tick_lock)
 
     # ---- payment loop -------------------------------------------------------
 
@@ -478,12 +478,6 @@ class ProviderService:
             return "too_many_open"
         return None
 
-    async def cover_invoice(self, rid: str, idx: str, client: str) -> dict:
-        # Under the tick lock: one invoice per option however many calls race, and the cover
-        # payment pass never sees a row while it is being invoiced.
-        async with self._tick_lock:
-            return await self.covers.invoice(rid, idx, client)
-
 
 # ---- HTTP ----------------------------------------------------------------------
 
@@ -681,7 +675,7 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
     @app.post("/requests/{rid}/covers/{idx}/invoice")
     async def cover_invoice(rid: str, idx: str, request: HttpRequest):
         try:
-            return await svc.cover_invoice(rid, idx, _client(request))
+            return await svc.covers.invoice(rid, idx, _client(request))
         except CoverRefused as e:
             return _reason(e.status, e.reason)
 
