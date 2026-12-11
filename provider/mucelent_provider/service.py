@@ -31,6 +31,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import crypto
 from .broker_client import BrokerClient, BrokerError, JobNotFound, JobStatus
 from .config import ProviderConfig
+from .cover_store import CoverStore
+from .covers import COVER_FILE_NAME, CoverRefused, CoverService
 from .fiber_rpc import FiberRpc, FiberRpcError
 from .limits import SlidingQuota, client_key
 from .media import encode_full, make_preview
@@ -55,7 +57,7 @@ DRAFT_POLL_S = 0.5
 DRAFT_TIMEOUT_S = 90.0
 
 _FILE_NAME = re.compile(r"^[0-9a-f]{32}-\d{1,4}(-preview)?\.(ogg|muc)$")
-_MEDIA_TYPES = {".ogg": "audio/ogg", ".muc": "application/octet-stream"}
+_MEDIA_TYPES = {".ogg": "audio/ogg", ".muc": "application/octet-stream", ".jpg": "image/jpeg"}
 
 
 def _reason(status: int, reason: str, **extra) -> JSONResponse:
@@ -111,6 +113,8 @@ class ProviderService:
         self._now = time.monotonic
         self._tick_lock = asyncio.Lock()
         self._pubkey: str | None = None
+        self.covers = CoverService(cfg, broker, store, CoverStore(store.path), self.data_dir,
+                                   self.work_dir, write_atomic=_write_atomic, url=self._url)
 
     # ---- payment loop -------------------------------------------------------
 
@@ -128,6 +132,7 @@ class ProviderService:
             if left is not None:
                 log.info("refunded %s for iteration %s/%d lost in a restart (credits %d)",
                          kind, rid, n, left)
+        self.covers.requeue_on_startup()
 
     async def run(self) -> None:
         while True:
@@ -148,6 +153,10 @@ class ProviderService:
                     except Exception:
                         log.exception("%s handler failed for %s", state, r.id)
             await self._poll_iterations()
+            try:
+                await self.covers.tick()
+            except Exception:
+                log.exception("cover pass failed")
 
     async def _on_invoiced(self, r: Request) -> None:
         if r.payment_hash is None:  # died before the key was set: no invoice can exist
@@ -389,7 +398,8 @@ class ProviderService:
         active = st is not None and st.state in ("queued", "running")
         return {"state": r.state, "credits_left": r.credits_left,
                 "queue_position": st.queue_position if active else None,
-                "eta_s": st.eta_s if active else None, "iterations": its}
+                "eta_s": st.eta_s if active else None, "iterations": its,
+                "covers": self.covers.view(r.id)}
 
     def latest_text(self, rid: str) -> tuple[str, str]:
         for it in reversed(self.store.iterations(rid)):
@@ -402,7 +412,7 @@ class ProviderService:
         return r.lyrics, r.style
 
     def file_path(self, name: str) -> Path | None:
-        if not _FILE_NAME.match(name):
+        if not (_FILE_NAME.match(name) or COVER_FILE_NAME.fullmatch(name)):
             return None
         path = (self.data_dir / name).resolve()
         if path.parent != self.data_dir or not path.is_file():
@@ -505,7 +515,8 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
                 "allowance": cfg.allowance, "costs": cfg.costs, "kinds": cfg.kinds,
                 "fnn_pubkey": await svc.pubkey(), "fnn_ws_addr": cfg.fnn_ws_addr,
                 "fnn_p2p_addr": cfg.fnn_p2p_addr, "queue_eta_s": eta,
-                "public_url": cfg.public_url}  # what register-provider.ts registers
+                "public_url": cfg.public_url,  # what register-provider.ts registers
+                "cover_price_shannons": cfg.cover_price_shannons}
 
     def _client(request: HttpRequest) -> str:
         peer = request.client.host if request.client else None
@@ -632,6 +643,13 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
             store.record_iteration(rid, n, body.action, lyrics, style)
         svc.track_iteration(rid, n, job, body.action)
         return {"n": n, "credits_left": left}
+
+    @app.post("/requests/{rid}/covers")
+    async def start_covers(rid: str, request: HttpRequest):
+        try:
+            return await svc.covers.start(rid, _client(request))
+        except CoverRefused as e:
+            return _reason(e.status, e.reason)
 
     @app.get("/files/{name}")
     async def files(name: str):

@@ -548,7 +548,8 @@ async def test_info_and_cors(env):
         "id": "prov-a", "name": "Provider A", "price_shannons": PRICE, "allowance": 10,
         "costs": {"song": 3, "instrumental": 2, "lyrics": 1}, "kinds": ["song", "instrumental"],
         "fnn_pubkey": "03" + "ab" * 32, "fnn_ws_addr": "/dns4/a.example/tcp/443/wss",
-        "fnn_p2p_addr": None, "queue_eta_s": 77, "public_url": BASE}
+        "fnn_p2p_addr": None, "queue_eta_s": 77, "public_url": BASE,
+        "cover_price_shannons": 0}
     assert r.headers["access-control-allow-origin"] == "http://127.0.0.1:5173"
     r = await env.client.get("/info", headers={"Origin": "https://evil.example"})
     assert "access-control-allow-origin" not in r.headers

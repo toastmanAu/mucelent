@@ -97,6 +97,7 @@ class Store:
     def __init__(self, path, *, allowance: int = DEFAULT_ALLOWANCE, costs: dict[str, int] | None = None):
         self._allowance = allowance
         self._costs = dict(DEFAULT_COSTS if costs is None else costs)
+        self.path = Path(path)  # the cover store opens its own connection on the same file
         self._lock = threading.Lock()
         self._db = sqlite3.connect(str(Path(path)), check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")

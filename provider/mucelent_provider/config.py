@@ -32,6 +32,9 @@ class ProviderConfig(BaseModel):
     # A draft is refused (503 busy) while more lyrics jobs than this already wait at the broker,
     # or while the broker's queue ETA is above half of max_queue_eta_s: paid work comes first.
     max_queued_lyrics: int = Field(default=2, ge=0)
+    # Cover art for an unlocked request, per option. 0 turns covers off.
+    cover_price_shannons: int = Field(default=0, ge=0)
+    covers_per_ip_per_hour: int = Field(default=6, gt=0)
     broker_url: str
     data_dir: str
     site_origin: str = "http://127.0.0.1:5173"
