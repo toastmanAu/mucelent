@@ -115,8 +115,8 @@ function fundedStore(): FakeFiberStore {
   store.reachable.set(WS, PEER);
   return store;
 }
-function renderCard(covers: CoverSet | null, node: FakeNode, onChanged = vi.fn()) {
-  const props = { provider: new ProviderClient(BASE), node, entry, requestId: RID, onChanged };
+function renderCard(covers: CoverSet | null, node: FakeNode, onChanged = vi.fn(), sendDeadlineMs?: number) {
+  const props = { provider: new ProviderClient(BASE), node, entry, requestId: RID, onChanged, sendDeadlineMs };
   const r = render(<CoverCard {...props} covers={covers} />);
   return { ...r, onChanged, rerenderWith: (c: CoverSet | null) => r.rerender(<CoverCard {...props} covers={c} />) };
 }
@@ -375,6 +375,83 @@ describe("CoverCard", () => {
     rerenderWith(set("unavailable"));
     expect(screen.getByText("Cover art isn't available for this song.")).toBeTruthy();
     expect(screen.queryAllByRole("button")).toHaveLength(0);
+  });
+
+  it("a send refused before any payment exists stops waiting, shows the error and pays again on retry", async () => {
+    const store = fundedStore();
+    const world = stubWorld({ view: readySet() });
+    const key = await newKey();
+    invoiceFor(world, store, 0, key);
+    const node = new FakeNode(store, FAST);
+    const realPay = node.pay.bind(node);
+    const pay = vi.spyOn(node, "pay").mockRejectedValueOnce(new FiberRpcError("send_payment", "Failed to build route: no path found"));
+    renderCard(readySet(), node, vi.fn(), 50);
+    fireEvent.click(screen.getByRole("button", { name: "Cover option 1" }));
+    fireEvent.click(unlockButton());
+    // No payment session ever exists for this hash: the wait ends at the deadline.
+    expect((await screen.findByRole("alert")).textContent).toMatch(/no path found/);
+    const retry = screen.getByRole("button", { name: "Try again" }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(false);
+    expect(screen.queryByRole("img", { name: "Cover art, full size" })).toBeNull();
+    pay.mockImplementation(async (inv, h) => { const r = await realPay(inv, h); store.settle(key.hash, key.k); return r; });
+    fireEvent.click(retry);
+    expect(await screen.findByRole("img", { name: "Cover art, full size" })).toBeTruthy();
+    expect(pay).toHaveBeenCalledTimes(2);
+    expect(sends(store)).toBe(1);
+  });
+
+  it("a send answered 'already exists' waits for the key past the deadline", async () => {
+    const store = fundedStore();
+    const world = stubWorld({ view: readySet() });
+    const key = await newKey();
+    invoiceFor(world, store, 0, key);
+    store.setStatus(key.hash, "Inflight");
+    const node = new FakeNode(store, FAST);
+    vi.spyOn(node, "pay").mockRejectedValue(new FiberRpcError("send_payment", "Payment session already exists"));
+    renderCard(readySet(), node, vi.fn(), 20);
+    fireEvent.click(screen.getByRole("button", { name: "Cover option 1" }));
+    fireEvent.click(unlockButton());
+    await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+    expect(screen.queryByRole("alert")).toBeNull();
+    store.settle(key.hash, key.k);
+    expect(await screen.findByRole("img", { name: "Cover art, full size" })).toBeTruthy();
+  });
+
+  it("a preview that keeps failing is tried at most 3 times and shows a placeholder", async () => {
+    const world = stubWorld();
+    world.files.set(previewUrl(0), Promise.resolve(json({ reason: "not_found" }, 404)));
+    const { rerenderWith } = renderCard(readySet(), new FakeNode(fundedStore(), FAST));
+    for (let n = 0; n < 10; n++) {
+      rerenderWith(readySet()); // a fresh items array, as every poll brings
+      await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    }
+    expect(world.calls.filter((c) => c === `GET ${previewUrl(0)}`).length).toBeLessThanOrEqual(3);
+    const tile = screen.getByRole("button", { name: "Cover option 1" });
+    expect(within(tile).getByText("Preview unavailable")).toBeTruthy();
+    fireEvent.click(tile);
+    expect((unlockButton() as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("a cover settled since the last view refreshes and re-unlocks without paying or an error", async () => {
+    const store = fundedStore();
+    const key = await newKey();
+    const settled = readySet(item(0, "settled", key.hash));
+    const world = stubWorld({ view: readySet() });
+    world.invoice.push(() => { world.view = settled; return json({ reason: "not_ready" }, 409); });
+    world.files.set(blobUrl(0), key.blob);
+    store.settle(key.hash, key.k);
+    const node = new FakeNode(store, FAST);
+    const pay = vi.spyOn(node, "pay");
+    let rerender: (c: CoverSet | null) => void = () => {};
+    const onChanged = vi.fn(() => rerender(world.view)); // what Job's refreshed poll does
+    const r = renderCard(readySet(), node, onChanged);
+    rerender = r.rerenderWith;
+    fireEvent.click(screen.getByRole("button", { name: "Cover option 1" }));
+    fireEvent.click(unlockButton());
+    expect(await screen.findByRole("img", { name: "Cover art, full size" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(onChanged).toHaveBeenCalled();
+    expect(pay).not.toHaveBeenCalled();
   });
 
   it("aborts fetches and waits on unmount", async () => {

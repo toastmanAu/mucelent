@@ -29,6 +29,9 @@ import { openErrorMessage, providerPeer } from "./walletMachine";
 import { formatCkb, Spinner } from "./WalletParts";
 
 const KEY_RETRY_MS = 3_000;
+/** After a send the node refused (not "already sent"), how long to wait for a payment to show up. */
+export const SEND_DEADLINE_MS = 20_000;
+const PREVIEW_ATTEMPTS = 3;
 
 export interface CoverCardProps {
   provider: ProviderClient;
@@ -37,6 +40,7 @@ export interface CoverCardProps {
   requestId: string;
   covers: CoverSet | null;
   onChanged: () => void;
+  sendDeadlineMs?: number;
 }
 
 /** What to do on "Try again": pay (a fresh or the same open invoice), or only fetch the key again. */
@@ -49,6 +53,11 @@ type CoverStatus =
 class Refused extends Error {
   constructor(message: string, readonly retry: Retry = "pay") { super(message); }
 }
+/** The provider's state moved on (e.g. the cover settled): refresh, no error, nothing stopped. */
+class Stale extends Error {}
+
+/** The node's answer when this payment was already sent or is in flight: the key will come. */
+const ALREADY_SENT = /already|exist|in ?flight/i;
 
 /** Null if our node's reading of the invoice is one to pay, else why not. */
 export function checkCoverInvoice(inv: InvoiceInfo, quoted: CoverInvoice, viewPrice: bigint, advertised: bigint): string | null {
@@ -76,7 +85,7 @@ function startErrorMessage(e: unknown, name: string): string {
   return `Couldn't start the covers with ${name}. Try again.`;
 }
 
-export function CoverCard({ provider, node, entry, requestId, covers, onChanged }: CoverCardProps) {
+export function CoverCard({ provider, node, entry, requestId, covers, onChanged, sendDeadlineMs = SEND_DEADLINE_MS }: CoverCardProps) {
   const name = entry.info.name;
   const { lifetime, toUrl } = useLifetime();
   const [previews, setPreviews] = useState<Record<number, string>>({});
@@ -85,6 +94,8 @@ export function CoverCard({ provider, node, entry, requestId, covers, onChanged 
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const fetching = useRef(new Set<string>());
+  const previewFailures = useRef(new Map<string, number>());
+  const [previewFailed, setPreviewFailed] = useState<Record<number, true>>({});
   /** Covers with a payment, key wait or decrypt running in this tab. */
   const busy = useRef(new Set<number>());
   /** Settled covers whose automatic re-unlock failed: only "Try again" restarts them. */
@@ -103,10 +114,17 @@ export function CoverCard({ provider, node, entry, requestId, covers, onChanged 
     for (const it of items) {
       const url = it.previewUrl;
       if (signal.aborted || previews[it.index] || fetching.current.has(url)) continue;
+      if ((previewFailures.current.get(url) ?? 0) >= PREVIEW_ATTEMPTS) continue;
       fetching.current.add(url);
       provider.fetchBytes(url, signal).then(
         (b) => { const u = toUrl(b, "image/jpeg", signal); if (u) setPreviews((m) => ({ ...m, [it.index]: u })); },
-        () => fetching.current.delete(url),
+        () => {
+          fetching.current.delete(url);
+          if (signal.aborted) return;
+          const n = (previewFailures.current.get(url) ?? 0) + 1;
+          previewFailures.current.set(url, n);
+          if (n >= PREVIEW_ATTEMPTS) setPreviewFailed((m) => ({ ...m, [it.index]: true }));
+        },
       );
     }
   }, [provider, items, previews, toUrl, lifetime]);
@@ -123,10 +141,27 @@ export function CoverCard({ provider, node, entry, requestId, covers, onChanged 
     }
   };
 
-  /** Key -> blob -> decrypt (unlock checks sha256(K) == hash first) -> shown. */
-  const openWithKey = async (i: number, hash: string, blobUrl: string, signal: AbortSignal): Promise<void> => {
+  /**
+   * Key -> blob -> decrypt (unlock checks sha256(K) == hash first) -> shown. `sendFailed`: the node
+   * refused the send, so a payment may never exist; give up after the deadline with that error.
+   */
+  const openWithKey = async (i: number, hash: string, blobUrl: string, signal: AbortSignal, sendFailed?: string): Promise<void> => {
     setOne(i, { kind: "busy", step: "Waiting for the key" });
-    const r = await waitKey(hash, signal);
+    let r: PreimageResult;
+    if (sendFailed === undefined) {
+      r = await waitKey(hash, signal);
+    } else {
+      const deadline = new AbortController();
+      const timer = setTimeout(() => deadline.abort(), sendDeadlineMs);
+      try {
+        r = await waitKey(hash, AbortSignal.any([signal, deadline.signal]));
+      } catch (e) {
+        if (!signal.aborted && deadline.signal.aborted) throw new Refused(sendFailed);
+        throw e;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     if (r.status === "Failed") {
       changed.current();
       throw r.badPreimage
@@ -154,16 +189,26 @@ export function CoverCard({ provider, node, entry, requestId, covers, onChanged 
     if (busy.current.has(i) || signal.aborted) return;
     busy.current.add(i);
     stopped.current.delete(i);
+    let stale = false;
     try {
       await work(signal);
     } catch (e) {
       if (signal.aborted) return;
+      if (e instanceof Stale) {
+        stale = true;
+        return;
+      }
       stopped.current.add(i);
       setOne(i, e instanceof Refused
         ? { kind: "error", message: e.message, retry: e.retry }
         : { kind: "error", message: "Something went wrong unlocking this cover. Try again.", retry: "pay" });
     } finally {
       busy.current.delete(i);
+      // Only now, with the cover free again, may the refreshed view start its re-unlock.
+      if (stale) {
+        setStatus((m) => { const { [i]: _gone, ...rest } = m; return rest; });
+        changed.current();
+      }
     }
   };
 
@@ -178,6 +223,7 @@ export function CoverCard({ provider, node, entry, requestId, covers, onChanged 
       quoted = await provider.coverInvoice(requestId, i, signal);
     } catch (e) {
       if (signal.aborted) throw e;
+      if (e instanceof NotReadyError) throw new Stale();
       throw invoiceErrorMessage(e, name);
     }
     setOne(i, { kind: "busy", step: "Checking the invoice" });
@@ -210,14 +256,18 @@ export function CoverCard({ provider, node, entry, requestId, covers, onChanged 
       throw new Refused(openErrorMessage(e, name));
     }
     setOne(i, { kind: "busy", step: "Sending your payment" });
+    let sendFailed: string | undefined;
     try {
       await node.pay(quoted.invoice, quoted.paymentHash);
     } catch (e) {
       if (e instanceof PaymentHashMismatchError && !e.sent) throw new Refused("The invoice doesn't match this cover. Not paying.");
       if (e instanceof InvoiceRejectedError) throw new Refused("This invoice isn't one Mucelent pays. Not paying.");
-      // Anything else (already paid, already in flight, a lost reply): wait for the key.
+      // Already paid or in flight: the key will come. Anything else may also have gone out, so
+      // wait for it, but only until the deadline (re-sending the same invoice is safe).
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!ALREADY_SENT.test(msg)) sendFailed = `Your node couldn't send the payment: ${msg.slice(0, 300)}`;
     }
-    await openWithKey(i, quoted.paymentHash, item.blobUrl, signal);
+    await openWithKey(i, quoted.paymentHash, item.blobUrl, signal, sendFailed);
   });
 
   const reopen = (it: CoverItem) => {
@@ -289,7 +339,7 @@ export function CoverCard({ provider, node, entry, requestId, covers, onChanged 
             {items.map((it) => (
               <CoverOption
                 key={it.index} item={it} src={previews[it.index] ?? null} selected={selected === it.index}
-                unlocked={status[it.index]?.kind === "unlocked"} onSelect={() => setSelected(it.index)}
+                unlocked={status[it.index]?.kind === "unlocked"} failed={previewFailed[it.index] === true} onSelect={() => setSelected(it.index)}
               />
             ))}
           </div>
@@ -306,14 +356,16 @@ export function CoverCard({ provider, node, entry, requestId, covers, onChanged 
   );
 }
 
-function CoverOption(p: { item: CoverItem; src: string | null; selected: boolean; unlocked: boolean; onSelect: () => void }) {
+function CoverOption(p: { item: CoverItem; src: string | null; selected: boolean; unlocked: boolean; failed: boolean; onSelect: () => void }) {
   const label = `Cover option ${p.item.index + 1}`;
   return (
     <button
       type="button" className={`cover-option${p.selected ? " is-selected" : ""}`} aria-pressed={p.selected}
       aria-label={label} onClick={p.onSelect}
     >
-      {p.src ? <img src={p.src} alt={label} /> : <span className="help status"><Spinner />Loading…</span>}
+      {p.src ? <img src={p.src} alt={label} />
+        : p.failed ? <span className="help">Preview unavailable</span>
+        : <span className="help status"><Spinner />Loading…</span>}
       {(p.selected || p.unlocked) && (
         <span className="cover-tags">
           {p.selected && <span className="cover-tag">Selected</span>}

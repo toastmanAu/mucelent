@@ -232,7 +232,7 @@ describe("cover art", () => {
     expect((await new ProviderClient(BASE).getRequest("r1")).covers).toEqual({ state: "none", priceShannons: 200_000_000n, items: [] });
   });
 
-  it("an unknown set or item state, a bad index, a bad hash or a non-http URL is a protocol error", async () => {
+  it("a malformed covers object never breaks the song view: covers parse as null, the rest as before", async () => {
     const bad = [
       { state: "baking", price_shannons: 1, items: [] },
       { state: "ready", price_shannons: 1, items: [item({ state: "paid" })] },
@@ -245,8 +245,16 @@ describe("cover art", () => {
     ];
     for (const covers of bad) {
       mockFetch(json(view(covers)));
-      await expect(new ProviderClient(BASE).getRequest("r1"), JSON.stringify(covers)).rejects.toBeInstanceOf(ProviderProtocolError);
+      const r = await new ProviderClient(BASE).getRequest("r1");
+      expect(r.covers, JSON.stringify(covers)).toBeNull();
+      expect(r).toMatchObject({ state: "settled", creditsLeft: 4, queuePosition: null, etaS: null, iterations: [] });
+      // The strict parser still refuses the same body when it is the whole answer.
+      mockFetch(json(covers));
+      await expect(new ProviderClient(BASE).startCovers("r1"), JSON.stringify(covers)).rejects.toBeInstanceOf(ProviderProtocolError);
     }
+    // A broken song field is still a protocol error, covers or not.
+    mockFetch(json({ ...view({ state: "none", price_shannons: 1, items: [] }), credits_left: "4" }));
+    await expect(new ProviderClient(BASE).getRequest("r1")).rejects.toBeInstanceOf(ProviderProtocolError);
   });
 
   it("startCovers POSTs to the set and returns it", async () => {

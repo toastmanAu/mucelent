@@ -254,8 +254,22 @@ function parseRequestView(base: string, v: unknown): RequestView {
     state: str(o, "state"), creditsLeft: num(o, "credits_left"),
     queuePosition: nullable(o, "queue_position", num), etaS: nullable(o, "eta_s", num),
     iterations: its.map((i) => parseIteration(base, i)),
-    covers: o["covers"] === null || o["covers"] === undefined ? null : parseCoverSet(base, o["covers"]),
+    covers: coversOrNull(base, o["covers"]),
   };
+}
+
+/**
+ * Covers inside the song's view. A malformed covers object hides the card (null) instead of
+ * failing the whole view: the paid song must keep working. startCovers stays strict.
+ */
+function coversOrNull(base: string, v: unknown): CoverSet | null {
+  if (v === null || v === undefined) return null;
+  try {
+    return parseCoverSet(base, v);
+  } catch (e) {
+    if (e instanceof ProviderProtocolError) return null;
+    throw e;
+  }
 }
 
 // ---- session id --------------------------------------------------------------------
