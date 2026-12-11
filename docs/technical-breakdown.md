@@ -122,8 +122,8 @@ Proven on testnet with a listener `fnn` on the same machine (results in operatin
 ## Provider registry
 
 Providers can announce themselves with a CKB cell: data `"MUCPROV1" ‖ JSON{id, url, fnn_pubkey}`,
-at most 512 bytes, under the provider's own lock, no type script. A 139-byte record needs 200 CKB
-capacity. `scripts/register-provider.ts` builds the transaction; re-running it replaces the old
+at most 512 bytes, under the provider's own lock, no type script. The live 157-byte records each hold 218 CKB
+of capacity. `scripts/register-provider.ts` builds the transaction; re-running it replaces the old
 cell. Before broadcast it re-reads every input from its source transaction, so a lying indexer
 cannot hide a different cell, and it refuses a fee of 0.01 CKB or more.
 
@@ -131,8 +131,11 @@ With `REGISTRY=1` the site reads cells for a configured list of registrant locks
 provider whose `/info` pubkey differs from its cell, and falls back to `providers.json` when the
 registry gives nothing usable. Discovery is not open: see the registry scan bug below.
 
-`TODO(Phill): registration tx hashes` (not registered yet; the provider fnn keys are encrypted,
-so registration needs an approved plaintext registrant key per provider).
+Both providers were registered on 2026-12-11 with separate registrant keys (the provider `fnn`
+keys are encrypted and were not used): Night Owl Studio
+`0x37ea329fdb81cb568eaf1a0871781a972c1b24d345b5ab66a4b395088eb0568c` (block 23,346,054), Loop Garage
+`0x323e518c75aea898ea80b1faff2bb6cd457e038a3632e12ab5b840633bb1f063` (block 23,346,055).
+The live site runs with `REGISTRY=1` and lists both from those cells.
 
 ## Bugs found on the live testnet and fixed
 

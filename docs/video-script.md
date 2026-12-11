@@ -5,8 +5,9 @@
 A shot list with narration lines. Rephrase every line in your own words. Times are targets.
 Long waits (channel opening, rendering) are cut down in the edit; say so on screen.
 
-`TODO(Phill): record on the public URL, not localhost, once the hostnames are live.`
-`TODO(Phill): use a fresh browser profile so the top-up and channel steps appear.`
+Record on the public URL, https://mucelent.wyltekindustries.com, not localhost. Use a fresh
+browser profile so the top-up and channel steps appear. The announcement asks the video to show
+the Fiber-connected parts in action; shots 5, 6, 9 and 11 are those.
 
 | # | Time | Shot | Narration (rephrase) |
 |---|---|---|---|

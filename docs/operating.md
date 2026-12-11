@@ -24,10 +24,10 @@ in the repo only needs `systemctl --user daemon-reload` plus a restart of that u
 | `mucelent-fnn-a` | provider-a Fiber node (`ops/fnn/exec.sh provider-a`) | P2P tcp+ws `0.0.0.0:8240`, RPC `127.0.0.1:8250` | P2P only; ws via tunnel `mucelent-a-ws` |
 | `mucelent-fnn-b` | provider-b Fiber node | P2P `0.0.0.0:8241`, RPC `127.0.0.1:8251` | P2P only; ws via tunnel `mucelent-b-ws` |
 | `mucelent-broker` | single-GPU broker, real backends (Ollama `qwen4:35b-a3b-q4_K_M`, YuE2, Stable Audio 3) | `127.0.0.1:8300` | no |
-| `mucelent-provider-a` | "Night Owl Studio", 20 CKB, `[song]` (`ops/providers/a.yaml`) | `127.0.0.1:8500` | not yet (Step 2) |
-| `mucelent-provider-b` | "Loop Garage", 12 CKB, `[instrumental, song]`, song costs 4 (`ops/providers/b.yaml`) | `127.0.0.1:8501` | not yet (Step 2) |
-| `mucelent-site` | web app + `/api/providers` + `/api/topup` faucet | `127.0.0.1:8480` | not yet (Step 2) |
-| `mucelent-cloudflared` | tunnel `25e3e197…`, config `ops/cloudflared/mucelent.yml` | outbound only | serves `mucelent-a-ws` / `mucelent-b-ws` |
+| `mucelent-provider-a` | "Night Owl Studio", 20 CKB, `[song]` (`ops/providers/a.yaml`) | `127.0.0.1:8500` | yes, tunnel `mucelent-a` |
+| `mucelent-provider-b` | "Loop Garage", 12 CKB, `[instrumental, song]`, song costs 4 (`ops/providers/b.yaml`) | `127.0.0.1:8501` | yes, tunnel `mucelent-b` |
+| `mucelent-site` | web app + `/api/providers` + `/api/topup` faucet | `127.0.0.1:8480` | yes, tunnel `mucelent` |
+| `mucelent-cloudflared` | tunnel `25e3e197…`, config `ops/cloudflared/mucelent.yml` | outbound only | serves `mucelent`, `mucelent-a`, `mucelent-b`, `mucelent-a-ws`, `mucelent-b-ws` |
 
 Ordering: provider-X `Wants`/`After` fnn-X and the broker. All units: `Restart=always`, `RestartSec=5`.
 
@@ -322,9 +322,9 @@ tracks its own sent transactions, so a chained send does not pick spent change. 
 
 ## Known limits
 
-- Public hostnames (site, `a.`/`b.` provider APIs) are not set up yet (Step 2, waiting for approval):
-  `public_url` is `http://127.0.0.1:850x` and `site/providers.json` lists localhost, so the app only works
-  from this machine today. The phone-over-mobile-data run is still to do.
+- Public hostnames went live on 2026-12-11: `mucelent`, `mucelent-a` and `mucelent-b`
+  `.wyltekindustries.com` through the tunnel; `public_url` and `site/providers.json` use them, and the
+  site lists providers from the on-chain registry. The phone-over-mobile-data run is still to do.
 - With the broker down for less than 60 s a render is resubmitted, so the listener waits for a second
   full render. Down longer, the payment is returned.
 - The provider journal is noisy: httpx logs every broker poll at INFO (drafts poll every 0.5 s).

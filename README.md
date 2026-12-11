@@ -5,7 +5,7 @@
 Type an idea for a song. Get lyrics back for free. Pick a GPU provider, pay once over Fiber,
 and the song unlocks the moment the provider is paid.
 
-- Hosted: https://mucelent.wyltekindustries.com — `TODO(Phill): confirm live before submitting`
+- Hosted: https://mucelent.wyltekindustries.com (live since 2026-12-11)
 - Network: CKB **testnet** only. No real money moves.
 - Hackathon: "Show Me the Use Case: Fiber Network Product Hackathon" (Nervos).
 - More detail: [technical breakdown](docs/technical-breakdown.md),
@@ -64,9 +64,10 @@ Simulated or limited:
 - **Free drafts are limited per IP address and per provider** (six an hour), not per person.
 - **Bring-your-own node was proven only on the same machine.** Over the internet your `fnn` needs
   to reach the provider's plain TCP P2P address, which is still a loopback address today.
-- **Registry discovery uses an allowlist of registrant locks**, not open discovery.
-  `TODO(Phill): registration tx hashes` (the registry cells are not registered on-chain yet; the
-  live site reads `site/providers.json`).
+- **Registry discovery uses an allowlist of registrant locks**, not open discovery. Both providers
+  are registered on-chain (`0x37ea329fdb81cb568eaf1a0871781a972c1b24d345b5ab66a4b395088eb0568c`,
+  `0x323e518c75aea898ea80b1faff2bb6cd457e038a3632e12ab5b840633bb1f063`) and the live site lists them from
+  those cells; `site/providers.json` is only the fallback.
 - **Pay first.** You pay before the render. The hold invoice means a failed render refunds you,
   but you are still trusting the provider to deliver a good song after it settles. Credits after
   the first render run on the provider's honesty.
@@ -74,7 +75,7 @@ Simulated or limited:
 ## Versions
 
 - Fiber: `fnn` v0.11.0-rc2 (`b6f722f`, 2026-12-02); `@nervosnetwork/fiber-js` 0.11.0-rc2.
-  `TODO(Phill): re-check for a newer Fiber release before the demo and update this line.`
+  Still the newest release when checked on 2026-12-11.
 - Text model: Ollama `qwen4:35b-a3b-q4_K_M`.
 - Song: YuE2-3B + YuE2-Vae (`yue2-infer` 0.1.5). Instrumental: Stable Audio 3 Medium.
 - GPU: ROCm 7.2 on gfx1100. See [docs/rocm-notes.md](docs/rocm-notes.md).
@@ -94,7 +95,7 @@ Simulated or limited:
 
 Setup, units, ports and the live-run drivers are in [docs/operating.md](docs/operating.md).
 Model setup: `scripts/setup-yue2.sh` and `scripts/setup-sa3.sh` build fresh venvs for ROCm.
-`TODO(Phill): add a short "run your own provider" quick start if you want hosts to try it.`
+There is no packaged provider install yet; the operating notes show how these two are run.
 
 ## Licences and credits
 
@@ -105,8 +106,8 @@ Powered by Stability AI. `TODO(Phill): choose and add a licence for Mucelent's o
 
 ## AI use
 
-Claude (Anthropic) drafted the code under Phill's direction and review, and drafted these
-documents, and drove the scripted live testnet runs. Phill chose the product and made the
-design decisions recorded in the spec, funded the testnet wallets, approved each live spend,
-and rewrote the documents. Details in [docs/submission.md](docs/submission.md#ai-allowance-claim).
-`TODO(Phill): verify wording against the hackathon's AI-usage rule.`
+The hackathon allows AI tools for research, development and documentation. Claude (Anthropic)
+drafted the code under Phill's direction and review, drafted these documents, and drove the
+scripted live testnet runs. Phill chose the product and made the design decisions recorded in
+the spec, funded the testnet wallets, approved each live spend, and rewrote the documents.
+Details in [docs/submission.md](docs/submission.md#ai-allowance-claim).

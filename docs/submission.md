@@ -6,9 +6,9 @@ Entry for "Show Me the Use Case: Fiber Network Product Hackathon"
 (https://talk.nervos.org/t/show-me-the-use-case-fiber-network-product-hackathon-announcement/11371).
 Submitted through CKBoost. Deadline Fri 18 Dec 2026, 23:59 UTC.
 
-`TODO(Phill): check these headings against the CKBoost submission form and the announcement post; this draft follows the section list in the task brief, because no copy of the announcement is in the repo.`
+The sections follow the announcement's deliverables list, in its order.
 
-## Summary
+## Project summary
 
 Mucelent turns a typed idea into a finished song. A local text model writes the lyrics and style
 for free. The listener picks a GPU provider and pays once over Fiber. The provider renders the
@@ -19,13 +19,17 @@ provider is paid. If the render fails, the payment is returned.
 The listener's Fiber node runs in the browser tab. Nothing needs installing, and the site never
 holds the listener's funds or keys.
 
-## Hosted URL
+## Team
 
-https://mucelent.wyltekindustries.com — `TODO(Phill): confirm live before submitting`
+`TODO(Phill): team name and members.`
+
+## Hosted product interface
+
+https://mucelent.wyltekindustries.com (live since 2026-12-11)
 
 The demo runs on CKB testnet. A "Top me up" button gives a new browser node 1,000 testnet CKB.
 
-## Audience and market
+## Target audience and market research
 
 - **Listeners:** hobby songwriters and content creators who want a song from an idea without a
   monthly subscription. They pay per song, in small amounts, with no account.
@@ -38,7 +42,7 @@ because it cannot carry a decryption key.
 
 `TODO(Phill): add any market numbers you want to cite, with sources. None are included here.`
 
-## Product-market fit and how users are acquired
+## Product-market fit and user acquisition
 
 Why Fiber fits: a song request is a small, one-off payment for compute, which is one of the
 hackathon's suggested themes. The hold invoice lets the provider take payment only by releasing
@@ -48,8 +52,8 @@ How users would be acquired, in order:
 
 1. **Free drafts as the hook.** Anyone can get lyrics for an idea without paying or signing up.
    Paying is the step after they like the draft.
-2. **Shareable songs.** Each finished song is a file the listener owns and can post. A "made with
-   Mucelent" link on shared songs brings the next listener. `TODO(Phill): not built yet; decide if it belongs here or in the roadmap only.`
+2. **Shareable songs.** Each finished song is a file the listener owns and can post. (A "made
+   with Mucelent" link on shared songs is on the roadmap; it is not built.)
 3. **The CKB and Fiber community first.** People who already hold CKB and want to try Fiber with
    something other than a transfer.
 4. **GPU owners as providers.** Every provider has a reason to bring listeners to its own listing.
@@ -58,7 +62,11 @@ What would slow adoption, and has to be said: the first purchase from a provider
 channel opening on-chain (about 1 to 2 minutes on testnet), and a real launch needs mainnet CKB,
 which most listeners do not hold.
 
-## How Fiber is used
+## Video demonstration
+
+`TODO(Phill): link to the recorded video.` Script: [video-script.md](video-script.md).
+
+## Technical breakdown: how Fiber is used
 
 - **Hold invoice.** The provider calls `new_invoice` with a payment hash and no preimage. The
   listener's payment is held in the channel until the provider settles or cancels.
@@ -126,11 +134,13 @@ Idea → unlocked in 181 s.
   Private Network Access rules; that is untested.
 - **Registry discovery uses a configured lock allowlist, not open discovery.** The site only lists
   registry cells under locks the operator has added to `REGISTRY_LOCKS`.
-- **The registry cells are not registered on-chain yet.** The live site reads `site/providers.json`.
-  `TODO(Phill): registration tx hashes`
+  Both providers are registered (2026-12-11): Night Owl Studio
+  `0x37ea329fdb81cb568eaf1a0871781a972c1b24d345b5ab66a4b395088eb0568c` (block 23,346,054), Loop Garage
+  `0x323e518c75aea898ea80b1faff2bb6cd457e038a3632e12ab5b840633bb1f063` (block 23,346,055). The live
+  site lists them from those cells; `site/providers.json` is the fallback.
 - **Pay first.** The listener pays upfront. The hold invoice makes that safe against a failed
   render, not against a dishonest provider. Credits after the first render are not enforced.
-- **Public hostnames.** `TODO(Phill): confirm the site and provider hostnames are public and the phone-over-mobile-data run is done; operating.md still lists both as to do.`
+- **Public access.** The site and both provider APIs are public over a Cloudflare Tunnel. `TODO(Phill): add the result of the phone-over-mobile-data run.`
 
 ## Roadmap and go-to-market
 
@@ -151,7 +161,8 @@ Roadmap, nearest first:
    into a browser node or connect a wallet.
 6. **Commercial models.** Move the default song model to one whose licence allows commercial use
    (see below), and let providers declare the licence of each model they offer.
-7. Per-iteration micropayments and publishing finished songs to CKBFS.
+7. Per-iteration micropayments, publishing finished songs to CKBFS, and a "made with Mucelent"
+   link on shared songs.
 
 Go-to-market: start with the CKB community on testnet and then mainnet, with free drafts as the
 entry point and shared songs as the referral loop. Recruit providers from the same community,
@@ -184,11 +195,11 @@ since they already run nodes. `TODO(Phill): add your own channels (posts, Discor
 - **Ownership of output.** Under the Stability AI licence, generated outputs belong to the user who
   made them, as far as the law allows. YuE2's licence restricts commercial use of the output.
 
-`TODO(Phill): decide whether this section should say which commercial song model you would move to.`
-
 ## AI-allowance claim
 
-`TODO(Phill): verify wording against the hackathon's AI-usage rule.`
+The announcement allows AI tools for research, development and documentation, and lets a
+successful submission claim up to $20 as an AI tooling allowance.
+`TODO(Phill): say whether you claim the $20, and for which tool (Claude Code).`
 
 - **Claude (Anthropic)** drafted the code under Phill's direction and review, wrote the tests,
   drove the scripted live testnet runs, and drafted these documents.
