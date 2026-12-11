@@ -12,7 +12,7 @@ the Fiber-connected parts in action; shots 5, 6, 9, 12, 13 and 14 are those.
 | # | Time | Shot | Narration (rephrase) |
 |---|---|---|---|
 | 1 | 0:00–0:10 | Home screen, idea box empty | "This is Mucelent. You type an idea, and a GPU provider turns it into a song. You pay once, over Fiber." |
-| 2 | 0:10–0:25 | Type "sad country song about my dog", submit; draft appears | "First, a local model writes the lyrics and a style. Drafts are free, so you can try before you pay." |
+| 2 | 0:10–0:25 | Open the Style menu, pick a preset (for example Folk & Country); type "a song about my dog", submit; draft appears | "Pick a style, say what the song is about, and a local model writes the lyrics. Drafts are free, so you can try before you pay." |
 | 3 | 0:25–0:35 | Edit one lyric line | "You can change anything before it's rendered." |
 | 4 | 0:35–0:50 | Provider list: Night Owl Studio 20 CKB, Loop Garage 12 CKB; pick Night Owl | "Providers are independent GPU hosts. Each sets its own price, models and credits. For this demo both run on my machine." |
 | 5 | 0:50–1:10 | Wallet screen: node starts, "Top me up", funds arrive, channel opening (cut) | "A Fiber node starts right here in the tab. Nothing to install. On testnet I top it up, and it opens a channel straight to the provider. That's one on-chain transaction, and it takes a minute or two." Caption: "channel opening shortened". |
@@ -46,6 +46,9 @@ The slide is drawn: [assets/how-it-works.png](assets/how-it-works.png) (1920×10
 - The drill needs the broker stopped about 30–55 s into the render and started again afterwards
   (`systemctl --user start mucelent-broker`). The refund copy appeared 62 s after the stop in the
   recorded drill. `scripts/live/drive.mjs drill` does the same thing headless.
+- Style presets: 80 in 12 genre groups; "Surprise me" lets the model choose the style instead.
+  A preset song draft took 35 s in the live check (11 Dec 2026). Shot 2's old line used the idea
+  "sad country song about my dog" with no preset; either version works.
 - Real timings from the live run, for the captions: idea → draft 12 s, channel opening 108 s,
   pay → unlocked 118 s, new version 93 s. See [operating.md](operating.md).
 - Cover art timings from the live run (public site, 11 Dec 2026): "Create cover art" → four

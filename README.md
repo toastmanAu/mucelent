@@ -15,9 +15,12 @@ images first, and pay 2 CKB to unlock the one you want.
 
 ## What it does
 
-1. **Idea.** You type something like "sad country song about my dog".
-2. **Draft.** A local text model (`qwen4:35b-a3b`, on Ollama) writes lyrics and a style. Drafts
-   are free: six an hour per IP address, per provider. You can edit them.
+1. **Idea.** You type something like "sad country song about my dog". You can leave the style
+   to the model ("Surprise me") or pick one of 80 style presets in 12 genre groups, and then only
+   describe the subject.
+2. **Draft.** A local text model (`qwen4:35b-a3b`, on Ollama) writes lyrics and a style. With a
+   preset chosen it writes the lyrics only, and the preset's tags are the style. Drafts are free:
+   six an hour per IP address, per provider. You can edit them.
 3. **Provider.** You pick a GPU provider. Each one shows its price, its models and its credit table.
    A song is rendered with YuE2 (vocals); an instrumental with Stable Audio 3.
 4. **Wallet.** A Fiber node starts in your browser tab. A testnet top-up button funds it, and it
@@ -64,6 +67,8 @@ Works, end to end, on CKB testnet (tx hashes in [docs/operating.md](docs/operati
 - idea → draft → provider → top-up → channel → hold-invoice payment → render → settle → decrypt →
   a new version on credits, from the in-browser node;
 - the same purchase from a listener's own `fnn` over RPC, including resuming after a page reload;
+- drafts from a style preset, for a song and for an instrumental (drafts only: no paid render has
+  been run from a preset draft yet);
 - the refund drill: the GPU broker is stopped mid-render, the provider cancels, the browser shows
   "Render failed — your payment was returned";
 - cover art through the public site: four free previews in 47 s, two covers unlocked at 2 CKB each

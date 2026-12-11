@@ -19,6 +19,15 @@ what happens when things fail, and the bugs the live testnet runs found. Live re
 | Cover art | `provider/mucelent_provider/covers.py`, `web/src/screens/CoverCard.tsx` | Free previews, one hold invoice per cover unlock |
 | Site backend | `site/` (Node, Hono) | Serves the app, provider list (file or registry), testnet top-up |
 
+**Style presets.** The idea screen offers "Surprise me" or one of 80 presets in 12 genre groups
+(`web/src/state/stylePresets.ts`). `POST /drafts` takes an optional `style`: one printable line of
+at most 200 characters, checked at the provider and again in the broker; anything else is refused
+with 422 and the draft is not counted. With a style, a song draft asks the text model for lyrics
+only (a JSON schema with the single field `lyrics`) and returns the preset's tags unchanged. An
+instrumental draft drops the vocal tag and asks the model for a few extra tags, which are appended
+up to the 200-character limit. The style reaches the model inside a `<style>` tag that the system
+prompt declares to be data, like the idea itself.
+
 The site holds no listener funds and no listener keys. Browsers reach each provider's Fiber node
 over `wss` through a Cloudflare Tunnel.
 
@@ -238,6 +247,9 @@ tests deselected), provider 166, web 233 unit and 10 end-to-end. Each of the fiv
 tasks had an independent review; the payment code also had a security-focused review, which found
 one real gap (a key could be dropped for a payment that might still be held after a long node
 outage), fixed before go-live. A final whole-branch review returned "ready to merge".
+
+After style presets (2026-12-11): broker 207, provider 193, web 254 unit and 11 end-to-end. The
+presets have not had an independent review.
 
 The same two latent patterns were in the older song payment path, and both are now fixed there
 as well: a stale invoice is given up only once the node has let go of it, and a failed settle

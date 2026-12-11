@@ -11,7 +11,8 @@ The sections follow the announcement's deliverables list, in its order.
 ## Project summary
 
 Mucelent turns a typed idea into a finished song. A local text model writes the lyrics and style
-for free. The listener picks a GPU provider and pays once over Fiber. The provider renders the
+for free; the listener can also pick one of 80 style presets and only describe the subject. The
+listener picks a GPU provider and pays once over Fiber. The provider renders the
 song, encrypts it, and settles the payment. Settling reveals the preimage, and the preimage is the
 song's decryption key, so the listener's own Fiber node receives the key at the moment the
 provider is paid. If the render fails, the payment is returned.
@@ -117,7 +118,8 @@ about 3 seconds, over the channel the listener already has.
 How users would be acquired, in order:
 
 1. **Free drafts as the hook.** Anyone can get lyrics for an idea without paying or signing up.
-   Paying is the step after they like the draft.
+   Paying is the step after they like the draft. Style presets (80, in 12 genre groups) mean a
+   first-time visitor needs no music vocabulary: they pick a genre and type a subject.
 2. **Shareable songs.** Each finished song is a file the listener owns and can post. (A "made
    with Mucelent" link on shared songs is on the roadmap; it is not built.)
 3. **The CKB and Fiber community first.** People who already hold CKB and want to try Fiber with
