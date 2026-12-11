@@ -45,6 +45,11 @@ INSTRUMENTAL_SECONDS = 60
 INVOICE_EXPIRY_S = 600
 # An invoice the node cannot find this long after creation is given up on.
 STALE_INVOICE_S = INVOICE_EXPIRY_S + 3600
+# Past this age no payment can still be held on an invoice: it had to be paid before the
+# invoice expired, and fnn fails a held payment back when its final-hop TLC runs out (24 h,
+# measured on v0.11.0-rc2). Two hours of margin. An invoice the node still will not let go of
+# is then given up, so it stops holding an open-invoice slot.
+HELD_CEILING_S = INVOICE_EXPIRY_S + 24 * 3600 + 2 * 3600
 LOOP_INTERVAL_S = 2.0
 MAX_FINALIZE_ATTEMPTS = 3
 # A paid render whose broker stays unreachable this long is given up on and the held payment
@@ -122,6 +127,7 @@ class ProviderService:
                                    note_open=self.note_open_cover,
                                    invoice_expiry_s=INVOICE_EXPIRY_S,
                                    stale_invoice_s=STALE_INVOICE_S,
+                                   held_ceiling_s=HELD_CEILING_S,
                                    broker_loss_s=BROKER_LOSS_S, lock=self._tick_lock)
 
     # ---- payment loop -------------------------------------------------------
@@ -183,6 +189,10 @@ class ProviderService:
                 log.warning("invoice_status failed for %s: %s", r.id, unknown)
             elif await self._node_let_go(r, unknown):
                 log.warning("invoice for %s unknown long after creation; expiring", r.id)
+                self.store.transition(r.id, "expired")
+            elif time.time() - r.created_at > HELD_CEILING_S:
+                log.error("invoice for %s still unreadable after %d h; no payment can be held "
+                          "any more, expiring", r.id, HELD_CEILING_S // 3600)
                 self.store.transition(r.id, "expired")
             return
         if status == "Received":

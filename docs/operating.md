@@ -520,6 +520,13 @@ measured; it uses an integrated GPU, so songs may take longer than on the RX 790
   queue priority.
 - Cover art: a cover paid from one browser can only be unlocked again from that browser's node.
 - Cover art: files are never cleaned up, about 8–14 MB per song with covers.
-- Two latent patterns that the reviews dealt with in the cover payment code still exist in the
-  older song payment path and are NOT yet fixed there: a node that stays unreachable is treated
-  as "invoice unknown" after about 70 minutes, and a chained-error log path.
+- The two latent patterns that the reviews found in the cover payment code were also in the
+  older song payment path. Both are fixed there too (same day): a stale invoice is given up only
+  once the node has let go of it (its own "invoice not found" reply, or a successful cancel),
+  and a failed settle keeps only the redacted error. Neither fix has been exercised live: no
+  node outage was staged.
+- An invoice the node will not let go of (it keeps answering some other error, or stays
+  unreachable) holds its open-invoice slot until a ceiling of 26 hours 10 minutes: the 10 minute
+  invoice expiry, the 24 hour final-hop TLC lifetime measured on fnn v0.11.0-rc2, and 2 hours of
+  margin. After that no payment can still be held, so a song request is expired and a cover goes
+  back to `ready`. Covered by provider tests only.

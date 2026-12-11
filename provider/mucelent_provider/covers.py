@@ -84,7 +84,8 @@ class CoverService:
                  rpc: FiberRpc, redact: Callable[[str, bytes], str],
                  open_refusal: Callable[[str], str | None],
                  note_open: Callable[[str, str, int, str], None],
-                 invoice_expiry_s: int, stale_invoice_s: float, broker_loss_s: float,
+                 invoice_expiry_s: int, stale_invoice_s: float, held_ceiling_s: float,
+                 broker_loss_s: float,
                  lock: asyncio.Lock):
         self.cfg, self.broker, self.requests, self.store = cfg, broker, requests, store
         self.data_dir, self.work_dir = data_dir, work_dir
@@ -93,6 +94,7 @@ class CoverService:
         # The service's open-invoice caps, shared with song requests: a reason to refuse, or None.
         self._open_refusal, self._note_open = open_refusal, note_open
         self.invoice_expiry_s, self.stale_invoice_s = invoice_expiry_s, stale_invoice_s
+        self.held_ceiling_s = held_ceiling_s
         # A set whose broker status calls keep failing this long is failed (the song path's bound).
         self.broker_loss_s = broker_loss_s
         self._wall = time.time  # same clock as the store's invoiced_at
@@ -382,6 +384,11 @@ class CoverService:
                 self._back_to_ready(c)
             elif released == "paid":
                 self._mark_settled(c)
+            elif self._wall() - (c.invoiced_at or 0.0) > self.held_ceiling_s:
+                # No payment can still be held this long after the invoice was made.
+                log.error("invoice for cover %s/%d still unreadable after %d h; back to ready",
+                          c.request_id, c.index, self.held_ceiling_s // 3600)
+                self._back_to_ready(c)
             return
         if status == "Received":
             await self._settle(c)

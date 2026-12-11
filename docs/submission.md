@@ -249,9 +249,10 @@ the request view. Details in [operating.md](operating.md#cover-art-live-testnet-
   again only from the browser node that paid. Cover files are never cleaned up (about 8–14 MB per
   song with covers). Not proven live: a cover unlock on a phone, a second provider, a cover job
   arriving while a song is queued (queue tests only).
-- **Known gap in the song payment path.** Two latent patterns that the cover art reviews dealt
-  with still exist in the older song payment code: a node that stays unreachable is treated as
-  "invoice unknown" after about 70 minutes, and a chained-error log path. Not fixed yet.
+- **Node outages are covered by tests only.** The cover art reviews found two latent weaknesses
+  that were also in the older song payment code: a node that stays unreachable was treated as
+  "invoice unknown" after about 70 minutes, and a failed settle could put raw node text in the
+  log. Both are fixed in both paths. No node outage was staged on testnet to prove it live.
 - **Public access.** The site and both provider APIs are public over a Cloudflare Tunnel.
 
 ## Roadmap and go-to-market

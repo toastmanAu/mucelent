@@ -984,3 +984,22 @@ async def test_song_settle_error_never_chains_k_into_a_later_traceback(env, capl
         "".join(traceback.format_exception(*r.exc_info)) for r in caplog.records if r.exc_info)
     assert "database is locked" in text  # the follow-up failure was logged
     assert k.hex() not in text.lower()
+
+
+async def test_song_invoice_the_node_never_lets_go_of_is_given_up_at_the_ceiling(env, monkeypatch):
+    """Past the ceiling (invoice expiry + the 24 h final-hop TLC lifetime + margin) no payment
+    can still be held, so the request stops holding an open-invoice slot."""
+    req = await env.create()
+    env.rpc.refuse = {"invoice_status", "cancel"}  # answered, never "invoice not found"
+    real = time.time
+    monkeypatch.setattr(service.time, "time", lambda: real() + service.HELD_CEILING_S - 60)
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "invoiced"  # just under: still kept
+    monkeypatch.setattr(service.time, "time", lambda: real() + service.HELD_CEILING_S + 60)
+    await env.svc.tick()
+    assert env.store.get(req["id"]).state == "expired"
+    assert env.svc.open_invoices_of("127.0.0.1") == 0
+
+
+def test_the_ceiling_outlasts_any_held_payment():
+    assert service.HELD_CEILING_S >= service.INVOICE_EXPIRY_S + 24 * 3600 + 3600

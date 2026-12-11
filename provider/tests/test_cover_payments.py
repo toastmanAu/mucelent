@@ -535,3 +535,17 @@ async def test_iteration_pass_failing_does_not_skip_cover_payments(cenv):
     await cenv.svc.tick()
     assert [h for h, _ in cenv.rpc.settled] == [ph]
     assert _row(cenv, rid).state == "settled"
+
+
+async def test_cover_invoice_the_node_never_lets_go_of_is_given_up_at_the_ceiling(cenv):
+    rid = await _ready_set(cenv)
+    await _invoiced(cenv, rid, 0)
+    cenv.rpc.refuse = {"invoice_status", "cancel"}  # answered, never "invoice not found"
+    cenv.svc.covers._wall = lambda: time.time() + service.HELD_CEILING_S - 60
+    await cenv.svc.tick()
+    assert _row(cenv, rid).state == "invoiced"  # just under: K is still kept
+    cenv.svc.covers._wall = lambda: time.time() + service.HELD_CEILING_S + 60
+    await cenv.svc.tick()
+    row = _row(cenv, rid)
+    assert row.state == "ready" and row.payment_hash is None and not _blob(cenv, rid).exists()
+    assert cenv.svc.open_invoices_of("127.0.0.1") == 0

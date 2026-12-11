@@ -239,9 +239,11 @@ tasks had an independent review; the payment code also had a security-focused re
 one real gap (a key could be dropped for a payment that might still be held after a long node
 outage), fixed before go-live. A final whole-branch review returned "ready to merge".
 
-Not fixed yet: the same two latent patterns exist in the older song payment path. A node that
-stays unreachable is treated as "invoice unknown" after about 70 minutes, and there is a
-chained-error log path.
+The same two latent patterns were in the older song payment path, and both are now fixed there
+as well: a stale invoice is given up only once the node has let go of it, and a failed settle
+keeps only the redacted error. An invoice the node never lets go of is given up after a ceiling
+of about 26 hours (invoice expiry, plus the 24 hour final-hop TLC lifetime, plus margin), when no
+payment can still be held. These fixes are covered by tests; no node outage was staged live.
 
 ## Third-party code
 
