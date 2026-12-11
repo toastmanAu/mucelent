@@ -21,7 +21,7 @@ holds the listener's funds or keys.
 
 ## Team
 
-`TODO(Phill): team name and members.`
+**Wyltek Industries.** One member: Phill (solo entry).
 
 ## Hosted product interface
 
@@ -40,7 +40,66 @@ Subscription music generators charge a monthly fee for a credit allowance. Mucel
 request at a time and lets the payment itself unlock the result. A card payment cannot do that,
 because it cannot carry a decryption key.
 
-`TODO(Phill): add any market numbers you want to cite, with sources. None are included here.`
+### Market research (desk research, 11 Dec 2026)
+
+Figures marked "company-claimed" are self-reported and unaudited. Sources marked † were taken
+from search summaries and not opened in full; open them before relying on them.
+
+**Demand is large, and mostly casual.**
+
+- Suno says it has 2 million paid subscribers and $300M in annual recurring revenue, and that
+  "over 100 million people have used Suno" (company-claimed, CEO post of 25 Feb 2026, reported by
+  [Music Business Worldwide, 26 Feb 2026](https://www.musicbusinessworldwide.com/suno-hits-2m-paid-subscribers-300m-annual-revenue/)).
+  Taken together, about 2 in 100 people who tried it pay. That ratio is our arithmetic on two
+  company claims, not a published figure.
+- Suno raised "over $400 million" at a $5.4B valuation in June 2026
+  ([Suno blog, 3 Jun 2026](https://suno.com/blog/series-d-announcement)). The same post describes
+  the use: birthday, graduation and work-event songs, families, first-time music makers.
+- MIDiA put generative-AI and stem-separation tool revenue at $333M in 2025, with 63M monthly
+  active users†
+  ([trade coverage, Apr 2026](https://weraveyou.com/2026/04/ai-music-tools-651-percent-revenue-ims-2026/)).
+  Grand View Research sizes the "AI music generator" market at $856M in 2025†
+  ([report page](https://www.grandviewresearch.com/industry-analysis/ai-music-generator-market-report)).
+  Estimates differ about threefold by definition, so we treat them as an order of magnitude.
+
+**A subscription no longer means you keep what you make.**
+
+- Suno's pricing page (read 11 Dec 2026, https://suno.com/pricing): Free has no commercial use
+  and no monthly song downloads; Pro is $10 a month with 20 downloads; Premier is $30 with 60;
+  Platinum is $120 with 120.
+- The download caps began on 3 Sep 2026 and apply to older songs too
+  ([Music Business Worldwide, 11 Aug 2026](https://www.musicbusinessworldwide.com/suno-limits-subscribers-downloads-per-month/)).
+  On Pro and Premier that works out to about $0.50 per song you can keep ($10 / 20, $30 / 60).
+  That is our arithmetic, and it is the nearest thing to a per-song price in this market.
+- Udio disabled downloads on the day it settled with Universal Music Group (29 Oct 2025)†
+  ([Rolling Stone](https://www.rollingstone.com/music/music-features/ai-music-universal-music-group-settlement-udio-1235457945/)).
+
+**Licensing is reshaping the incumbents.**
+
+- Warner Music Group settled with Suno and licensed it in November 2025
+  ([Music Business Worldwide, 25 Nov 2025](https://www.musicbusinessworldwide.com/warner-music-group-settles-with-suno-strikes-first-of-its-kind-deal-with-ai-song-generator/)).
+  Other label suits are reported as still open†. A new entrant carries the same training-data
+  risk; see [Licensing and market viability](#licensing-and-market-viability).
+- AI tracks passed 50% of daily uploads to Deezer in June 2026 but only 1 to 3% of streams, and
+  in a Deezer/Ipsos survey of 9,000 people 97% could not tell AI music from human music
+  ([Deezer newsroom, 21 Jul 2026](https://newsroom-deezer.com/2026/07/ai-music-exceeds-50-percent-daily-uploads-deezer/)).
+  People make far more of this music than anyone listens to, which fits personal, one-off use.
+
+**What this supports, and what it does not.**
+
+- Supported: many people want a song now and then, few of them subscribe, and subscribers now
+  get a limited number of songs they can keep. A product that sells one song, with the file
+  delivered to the buyer, addresses that group.
+- Not supported: we found no data showing that people prefer paying per song over subscribing.
+  That is the assumption Mucelent has to test.
+- No real price comparison is possible yet. Mucelent's 12 and 20 CKB prices are testnet values
+  chosen for the demo, not a tested market price.
+
+### User validation
+
+None was done inside the hackathon window, and we say so. The first test is simple: share the
+public link with people who have used Suno, and record whether they finish a purchase, how long
+the wallet and channel steps take them, and whether they would pay per song.
 
 ## Product-market fit and user acquisition
 
@@ -166,7 +225,8 @@ Roadmap, nearest first:
 
 Go-to-market: start with the CKB community on testnet and then mainnet, with free drafts as the
 entry point and shared songs as the referral loop. Recruit providers from the same community,
-since they already run nodes. `TODO(Phill): add your own channels (posts, Discord, events).`
+since they already run nodes. First channels: a Nervos Talk post with
+sample songs, the Build on CKB Telegram group, and the CKB community Discord.
 
 ## Licensing and market viability
 
@@ -199,7 +259,7 @@ since they already run nodes. `TODO(Phill): add your own channels (posts, Discor
 
 The announcement allows AI tools for research, development and documentation, and lets a
 successful submission claim up to $20 as an AI tooling allowance.
-`TODO(Phill): say whether you claim the $20, and for which tool (Claude Code).`
+This entry claims the $20 allowance, for Claude Code (Anthropic), the tool used throughout.
 
 - **Claude (Anthropic)** drafted the code under Phill's direction and review, wrote the tests,
   drove the scripted live testnet runs, and drafted these documents.

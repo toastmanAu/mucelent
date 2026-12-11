@@ -102,7 +102,10 @@ There is no packaged provider install yet; the operating notes show how these tw
 Mucelent's code is new for this hackathon. Upstream code and model weights are listed in
 [docs/third-party.md](docs/third-party.md). YuE2 weights are CC BY-NC 4.0 (non-commercial).
 Stable Audio 3 is under the Stability AI Community License; see [NOTICE](NOTICE).
-Powered by Stability AI. `TODO(Phill): choose and add a licence for Mucelent's own code.`
+Powered by Stability AI.
+
+Mucelent's own code is under the [MIT License](LICENSE). That licence does not cover the model
+weights, which keep the licences above.
 
 ## AI use
 

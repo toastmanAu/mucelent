@@ -35,7 +35,8 @@ A simple slide, four boxes left to right:
  Your node: hash(K) matches? --> decrypt --> play
 ```
 
-`TODO(Phill): draw this as a clean slide; the ASCII version in docs/technical-breakdown.md is the reference.`
+The slide is drawn: [assets/how-it-works.png](assets/how-it-works.png) (1920×1080, source
+`assets/how-it-works.svg`).
 
 ## Notes for recording
 
