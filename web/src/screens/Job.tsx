@@ -7,11 +7,12 @@
 // is cross-origin isolated), and every blob URL is revoked when this screen goes away.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { NoCreditsError, NotFoundError, NotSettledError, ProviderClient, type RequestView } from "../api/provider";
+import { NoCreditsError, NotFoundError, NotSettledError, ProviderClient, type ProviderInfo, type RequestView } from "../api/provider";
 import { unlock } from "../crypto/unlock";
 import { sleep, type ListenerNode } from "../fiber/ListenerNode";
 import { affordable, firstIteration, jobPhase, type IterAction, type Job, type KeyState, type ProviderEntry } from "../state/flow";
 import type { RequestsDb } from "../state/requests";
+import { useLifetime } from "./lifetime";
 import { Progress } from "./Progress";
 import { Song } from "./Song";
 
@@ -30,37 +31,12 @@ export interface JobScreenProps {
   pollMs?: number;
 }
 
-/**
- * The screen's lifetime: an AbortSignal for every fetch, and object URLs that are all revoked on
- * unmount. After unmount, toUrl makes no URL at all (returns null).
- */
-function useLifetime() {
-  const urls = useRef<string[]>([]);
-  const [controller] = useState(() => new AbortController());
-  const live = useRef<AbortController>(controller);
-  useEffect(() => {
-    // StrictMode unmounts and remounts once: give the remount a fresh, live controller.
-    if (live.current.signal.aborted) live.current = new AbortController();
-    const ac = live.current;
-    return () => {
-      ac.abort();
-      for (const u of urls.current) URL.revokeObjectURL(u);
-      urls.current = [];
-    };
-  }, []);
-  const toUrl = useCallback((bytes: Uint8Array, type: string, signal: AbortSignal): string | null => {
-    if (signal.aborted) return null;
-    const u = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
-    urls.current.push(u);
-    return u;
-  }, []);
-  return { lifetime: live, toUrl };
-}
-
 export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POLL_MS }: JobScreenProps) {
   const client = useMemo(() => new ProviderClient(job.providerUrl), [job.providerUrl]);
   const entry = entries.find((e) => e.url === job.providerUrl) ?? null;
-  const [costs, setCosts] = useState<Record<string, number> | null>(entry?.info.costs ?? null);
+  // The provider's info: from the directory, else from the provider itself (resumed unlisted).
+  const [info, setInfo] = useState<ProviderInfo | null>(entry?.info ?? null);
+  const costs = info?.costs ?? null;
   const name = entry?.info.name ?? hostOf(job.providerUrl);
 
   const [view, setView] = useState<RequestView | null>(null);
@@ -85,15 +61,17 @@ export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POL
   const closed = phase === "refunded" || phase === "bad_key";
   const unlockedHere = phase === "unlocked" && fullSrc !== null;
 
-  // Costs: from the directory, else from the provider itself (resumed with the provider unlisted).
   useEffect(() => {
-    if (costs) return;
+    if (info) return;
     const ac = new AbortController();
-    client.info(ac.signal).then((i) => setCosts(i.costs), () => {});
+    client.info(ac.signal).then(setInfo, () => {});
     return () => ac.abort();
-  }, [client, costs]);
+  }, [client, info]);
+  const coverEntry = useMemo<ProviderEntry | null>(
+    () => entry ?? (info ? { info, url: job.providerUrl, online: true } : null), [entry, info, job.providerUrl]);
 
-  // The provider's view, polled while this screen is open.
+  // The provider's view, polled for as long as this screen is open (also after settle, so a cover
+  // set that is making, or a cover being paid, shows up without a second poller).
   useEffect(() => {
     const ac = new AbortController();
     void (async () => {
@@ -185,6 +163,8 @@ export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POL
     if (unlockedHere) void db?.markUnlocked(job.requestId).catch(() => {});
   }, [unlockedHere, db, job.requestId]);
 
+  const refreshView = useCallback(() => setRefresh((n) => n + 1), []);
+
   const iterate = async (action: IterAction, instruction?: string, retried = false): Promise<void> => {
     if (iterating.current || !view || !costs || !affordable(costs, view.creditsLeft, action, exhausted)) return;
     iterating.current = true;
@@ -228,6 +208,7 @@ export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POL
         name={name} view={view} unlocked={phase === "unlocked"} previewSrc={previewSrc} fullSrc={fullSrc}
         unlockError={unlockError} costs={costs} exhausted={exhausted} busy={busy} iterError={iterError}
         iterSrc={iterSrc} onIterate={(a, i) => void iterate(a, i)} onNewSong={onNewSong}
+        cover={coverEntry ? { provider: client, node, entry: coverEntry, requestId: job.requestId, onChanged: refreshView } : null}
       />
     );
   }

@@ -48,6 +48,12 @@ export class BrokerUnavailableError extends ProviderHttpError {
 }
 export class UnsupportedKindError extends ProviderHttpError { constructor() { super(400, "unsupported_kind"); } }
 export class NotFoundError extends ProviderHttpError { constructor() { super(404, "not_found"); } }
+/** A cover invoice was asked for an option that cannot take one now (no ready set, or already settled). */
+export class NotReadyError extends ProviderHttpError { constructor() { super(409, "not_ready"); } }
+/** The cover set failed twice: this song gets no cover art. */
+export class CoversUnavailableError extends ProviderHttpError { constructor() { super(409, "covers_unavailable"); } }
+/** This client started too many cover sets in the last hour. */
+export class CoverLimitError extends ProviderHttpError { constructor() { super(429, "cover_limit"); } }
 
 // ---- types (camelCase mirror of the provider's JSON) --------------------------------
 
@@ -63,6 +69,8 @@ export interface ProviderInfo {
   /** Plain TCP multiaddr for a listener's own fnn (it cannot dial wss); absent from older providers. */
   fnnP2pAddr?: string | null;
   queueEtaS: number | null;
+  /** Price of one full-size cover; 0n when the provider offers no covers (or predates them). */
+  coverPriceShannons: bigint;
 }
 export interface Draft { lyrics: string; style: string }
 export interface CreateRequestInput { idea: string; kind: Kind; lyrics: string; style: string }
@@ -89,7 +97,21 @@ export interface RequestView {
   queuePosition: number | null;
   etaS: number | null;
   iterations: Iteration[];
+  /** The song's cover art; null when the provider offers none (or predates covers). */
+  covers: CoverSet | null;
 }
+export type CoverSetState = "none" | "making" | "ready" | "failed" | "unavailable";
+export type CoverItemState = "ready" | "invoiced" | "settled";
+export interface CoverItem {
+  index: number;
+  state: CoverItemState;
+  previewUrl: string;
+  /** Lowercase 0x-hex; set only while invoiced or settled. */
+  paymentHash: string | null;
+  blobUrl: string | null;
+}
+export interface CoverSet { state: CoverSetState; priceShannons: bigint; items: CoverItem[] }
+export interface CoverInvoice { invoice: string; paymentHash: string; amountShannons: bigint }
 export interface IterateOptions { lyrics?: string; style?: string; instruction?: string }
 export interface IterateResult { n: number; creditsLeft: number }
 
@@ -120,6 +142,23 @@ function bool(o: Obj, k: string): boolean {
 }
 function nullable<T>(o: Obj, k: string, f: (o: Obj, k: string) => T): T | null {
   return o[k] === null || o[k] === undefined ? null : f(o, k);
+}
+function oneOf<T extends string>(o: Obj, k: string, allowed: readonly T[]): T {
+  const v = str(o, k);
+  if (!(allowed as readonly string[]).includes(v)) throw new ProviderProtocolError(`field ${k}: unknown value`);
+  return v as T;
+}
+/** A non-negative safe integer amount, as a bigint. */
+function shannons(o: Obj, k: string): bigint {
+  const v = num(o, k);
+  if (!Number.isSafeInteger(v) || v < 0) throw new ProviderProtocolError(`field ${k}: expected a non-negative integer`);
+  return BigInt(v);
+}
+/** A 32-byte payment hash, 0x-prefixed, returned lowercase. */
+function hash(o: Obj, k: string): string {
+  const v = str(o, k);
+  if (!/^0x[0-9a-fA-F]{64}$/.test(v)) throw new ProviderProtocolError(`field ${k}: expected a 32-byte hex hash`);
+  return v.toLowerCase();
 }
 function strList(o: Obj, k: string): string[] {
   const v = o[k];
@@ -166,6 +205,35 @@ export function parseInfo(v: unknown): ProviderInfo {
     allowance: num(o, "allowance"), costs: numMap(o, "costs"), kinds: strList(o, "kinds"),
     fnnPubkey: nullable(o, "fnn_pubkey", str), fnnWsAddr: nullable(o, "fnn_ws_addr", str),
     fnnP2pAddr: nullable(o, "fnn_p2p_addr", str), queueEtaS: nullable(o, "queue_eta_s", num),
+    coverPriceShannons: nullable(o, "cover_price_shannons", shannons) ?? 0n,
+  };
+}
+
+const COVER_SET_STATES = ["none", "making", "ready", "failed", "unavailable"] as const;
+const COVER_ITEM_STATES = ["ready", "invoiced", "settled"] as const;
+
+function parseCoverItem(base: string, v: unknown): CoverItem {
+  const o = obj(v, "cover");
+  const index = num(o, "index");
+  if (!Number.isInteger(index) || index < 0 || index > 3) throw new ProviderProtocolError("field index: expected 0-3");
+  const state = oneOf(o, "state", COVER_ITEM_STATES);
+  const previewUrl = url(base, o, "preview_url");
+  if (previewUrl === null) throw new ProviderProtocolError("field preview_url: expected string");
+  const paymentHash = nullable(o, "payment_hash", hash);
+  const blobUrl = url(base, o, "blob_url");
+  if (state !== "ready" && (paymentHash === null || blobUrl === null)) {
+    throw new ProviderProtocolError(`a ${state} cover must carry payment_hash and blob_url`);
+  }
+  return { index, state, previewUrl, paymentHash, blobUrl };
+}
+
+function parseCoverSet(base: string, v: unknown): CoverSet {
+  const o = obj(v, "covers");
+  const items = o["items"];
+  if (!Array.isArray(items)) throw new ProviderProtocolError("field items: expected array");
+  return {
+    state: oneOf(o, "state", COVER_SET_STATES), priceShannons: shannons(o, "price_shannons"),
+    items: items.map((i) => parseCoverItem(base, i)),
   };
 }
 
@@ -186,6 +254,7 @@ function parseRequestView(base: string, v: unknown): RequestView {
     state: str(o, "state"), creditsLeft: num(o, "credits_left"),
     queuePosition: nullable(o, "queue_position", num), etaS: nullable(o, "eta_s", num),
     iterations: its.map((i) => parseIteration(base, i)),
+    covers: o["covers"] === null || o["covers"] === undefined ? null : parseCoverSet(base, o["covers"]),
   };
 }
 
@@ -241,6 +310,18 @@ export class ProviderClient {
     }
     const o = obj(await this.json("POST", `/requests/${encodeURIComponent(id)}/iterations`, body, signal), "iteration result");
     return { n: num(o, "n"), creditsLeft: num(o, "credits_left") };
+  }
+
+  /** Starts the song's cover set (or returns the one already making/ready). Free. */
+  async startCovers(id: string, signal?: AbortSignal): Promise<CoverSet> {
+    return parseCoverSet(this.baseUrl, await this.json("POST", `/requests/${encodeURIComponent(id)}/covers`, undefined, signal));
+  }
+
+  /** The hold invoice for one cover option; asking again while it is open returns the same one. */
+  async coverInvoice(id: string, index: number, signal?: AbortSignal): Promise<CoverInvoice> {
+    const path = `/requests/${encodeURIComponent(id)}/covers/${encodeURIComponent(String(index))}/invoice`;
+    const o = obj(await this.json("POST", path, undefined, signal), "cover invoice");
+    return { invoice: str(o, "invoice_address"), paymentHash: hash(o, "payment_hash"), amountShannons: shannons(o, "amount_shannons") };
   }
 
   /** Fetch a file the provider served (blob, preview, audio). `url` may be relative. */
@@ -318,6 +399,9 @@ export class ProviderClient {
       case "503 broker_unavailable": return new BrokerUnavailableError(status);
       case "402 no_credits": return new NoCreditsError();
       case "409 not_settled": return new NotSettledError();
+      case "409 not_ready": return new NotReadyError();
+      case "409 covers_unavailable": return new CoversUnavailableError();
+      case "429 cover_limit": return new CoverLimitError();
       case "400 unsupported_kind": return new UnsupportedKindError();
       case "404 not_found": return new NotFoundError();
       default: return new ProviderHttpError(status, reason);

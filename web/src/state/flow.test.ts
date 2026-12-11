@@ -14,7 +14,7 @@ const info = (id: string, extra: Record<string, unknown> = {}) => ({
 
 const view = (state: string, it0: Partial<RequestView["iterations"][number]> = {}): RequestView => ({
   state, creditsLeft: 10, queuePosition: null, etaS: null,
-  iterations: [{ n: 0, kind: "song", lyrics: "", style: "s", previewUrl: null, blobUrl: null, audioUrl: null, pending: true, failed: false, ...it0 }],
+  iterations: [{ n: 0, kind: "song", lyrics: "", style: "s", previewUrl: null, blobUrl: null, audioUrl: null, pending: true, failed: false, ...it0 }], covers: null,
 });
 
 describe("parseDirectory", () => {

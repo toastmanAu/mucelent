@@ -171,3 +171,37 @@ test("starting a new song strands nothing; Remove asks first", async ({ page, ne
   await expect(page.getByLabel("Your idea")).toBeVisible();
   await expect(page.getByRole("button", { name: /^Your songs/ })).toHaveCount(0);
 });
+
+test("cover art: previews are free, one unlocks with its own payment, and it survives a reload", async ({ page, net }) => {
+  await open(page, net);
+  await toPay(page);
+  await payAndWaitForRender(page);
+  await net.complete("alpha", 0);
+  await expectUnlocked(page);
+  const songHash = net.latest("alpha").paymentHash;
+  const card = page.getByRole("region", { name: "Cover art" });
+
+  await card.getByRole("button", { name: "Create cover art" }).click();
+  await expect(card.getByText("Pick one to unlock at full size")).toBeVisible();
+  for (let i = 1; i <= 4; i++) await expect(card.getByRole("img", { name: `Cover option ${i}` })).toHaveAttribute("src", /^blob:/);
+  expect(net.sent).toEqual([songHash]); // the previews cost nothing
+
+  await card.getByRole("button", { name: "Cover option 2" }).click();
+  await expect(card.getByRole("button", { name: "Cover option 2" })).toHaveAttribute("aria-pressed", "true");
+  await card.getByRole("button", { name: "Unlock full size · 2 CKB" }).click();
+  await expect(card.getByRole("img", { name: "Cover art, full size" })).toHaveAttribute("src", /^blob:/);
+  await expect(card.getByRole("link", { name: "Download" })).toHaveAttribute("download", "mucelent-cover-2.png");
+  const coverHash = net.latest("alpha").covers.items[1]!.hash!;
+  expect(coverHash).not.toBe(songHash);
+  expect(net.sent).toEqual([songHash, coverHash]); // its own payment, once
+  expect(net.payments.get(coverHash)?.status).toBe("Success");
+
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Your songs" })).toBeVisible();
+  await page.getByRole("button", { name: /Night Owl Studio/ }).click();
+  await expectUnlocked(page);
+  // Re-unlocked from the node's stored payment: nothing paid again.
+  await expect(card.getByRole("img", { name: "Cover art, full size" })).toHaveAttribute("src", /^blob:/);
+  await expect(card.getByRole("button", { name: "Cover option 2" })).toHaveAttribute("aria-pressed", "true");
+  expect(net.sent).toEqual([songHash, coverHash]);
+});

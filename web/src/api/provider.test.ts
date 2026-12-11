@@ -3,6 +3,7 @@ import {
   BrokerUnavailableError, DraftFailedError, DraftLimitError, DraftTimeoutError, NotFoundError,
   ProviderError, UnsupportedKindError, FiberUnavailableError, NoCreditsError, NotSettledError, ProviderClient, ProviderHttpError,
   ProviderProtocolError, QueueFullError, TooManyOpenError, getSessionId, OpenLimitError, ProviderBusyError,
+  CoverLimitError, CoversUnavailableError, NotReadyError,
 } from "./provider";
 
 const BASE = "https://prov.example";
@@ -190,12 +191,96 @@ describe("draft timeout", () => {
   });
 });
 
+describe("cover art", () => {
+  const H = "0x" + "Ab".repeat(32);
+  const view = (covers: unknown) => ({
+    state: "settled", credits_left: 4, queue_position: null, eta_s: null, iterations: [],
+    ...(covers === undefined ? {} : { covers }),
+  });
+  const item = (extra: Record<string, unknown> = {}) => ({
+    index: 0, state: "ready", preview_url: `${BASE}/files/${"a".repeat(32)}-c0-preview.jpg`,
+    payment_hash: null, blob_url: null, ...extra,
+  });
+
+  it("info reads cover_price_shannons as a bigint; absent is 0n", async () => {
+    mockFetch(json({ ...INFO, cover_price_shannons: 200_000_000 }));
+    expect((await new ProviderClient(BASE).info()).coverPriceShannons).toBe(200_000_000n);
+    mockFetch(json(INFO));
+    expect((await new ProviderClient(BASE).info()).coverPriceShannons).toBe(0n);
+    mockFetch(json({ ...INFO, cover_price_shannons: -1 }));
+    await expect(new ProviderClient(BASE).info()).rejects.toBeInstanceOf(ProviderProtocolError);
+  });
+
+  it("a view without covers (an older provider) or with null covers parses as null", async () => {
+    mockFetch(json(view(undefined)));
+    expect((await new ProviderClient(BASE).getRequest("r1")).covers).toBeNull();
+    mockFetch(json(view(null)));
+    expect((await new ProviderClient(BASE).getRequest("r1")).covers).toBeNull();
+  });
+
+  it("parses a cover set: absolute URLs kept, hashes lowercased, price as bigint", async () => {
+    mockFetch(json(view({ state: "ready", price_shannons: 200_000_000, items: [
+      item(),
+      item({ index: 1, state: "invoiced", payment_hash: H, blob_url: `${BASE}/files/${"a".repeat(32)}-c1.muc` }),
+    ] })));
+    const c = (await new ProviderClient(BASE).getRequest("r1")).covers!;
+    expect(c.state).toBe("ready");
+    expect(c.priceShannons).toBe(200_000_000n);
+    expect(c.items[0]).toEqual({ index: 0, state: "ready", previewUrl: `${BASE}/files/${"a".repeat(32)}-c0-preview.jpg`, paymentHash: null, blobUrl: null });
+    expect(c.items[1]).toMatchObject({ index: 1, state: "invoiced", paymentHash: H.toLowerCase(), blobUrl: `${BASE}/files/${"a".repeat(32)}-c1.muc` });
+    mockFetch(json(view({ state: "none", price_shannons: 200_000_000, items: [] })));
+    expect((await new ProviderClient(BASE).getRequest("r1")).covers).toEqual({ state: "none", priceShannons: 200_000_000n, items: [] });
+  });
+
+  it("an unknown set or item state, a bad index, a bad hash or a non-http URL is a protocol error", async () => {
+    const bad = [
+      { state: "baking", price_shannons: 1, items: [] },
+      { state: "ready", price_shannons: 1, items: [item({ state: "paid" })] },
+      { state: "ready", price_shannons: 1, items: [item({ index: 4 })] },
+      { state: "ready", price_shannons: 1.5, items: [] },
+      { state: "ready", price_shannons: 1, items: [item({ state: "invoiced", payment_hash: "0x12", blob_url: `${BASE}/b.muc` })] },
+      { state: "ready", price_shannons: 1, items: [item({ state: "settled", payment_hash: H, blob_url: null })] },
+      { state: "ready", price_shannons: 1, items: [item({ preview_url: "javascript:alert(1)" })] },
+      { state: "ready", price_shannons: 1, items: [item({ preview_url: null })] },
+    ];
+    for (const covers of bad) {
+      mockFetch(json(view(covers)));
+      await expect(new ProviderClient(BASE).getRequest("r1"), JSON.stringify(covers)).rejects.toBeInstanceOf(ProviderProtocolError);
+    }
+  });
+
+  it("startCovers POSTs to the set and returns it", async () => {
+    const f = mockFetch(json({ state: "making", price_shannons: 200_000_000, items: [] }));
+    const c = await new ProviderClient(BASE).startCovers("r 1");
+    expect(c).toEqual({ state: "making", priceShannons: 200_000_000n, items: [] });
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${BASE}/requests/r%201/covers`);
+    expect(init.method).toBe("POST");
+  });
+
+  it("coverInvoice POSTs for one option and returns the invoice, hash and amount", async () => {
+    const f = mockFetch(json({ invoice_address: "fibt1cover", payment_hash: H, amount_shannons: 200_000_000 }));
+    const inv = await new ProviderClient(BASE).coverInvoice("r1", 2);
+    expect(inv).toEqual({ invoice: "fibt1cover", paymentHash: H.toLowerCase(), amountShannons: 200_000_000n });
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${BASE}/requests/r1/covers/2/invoice`);
+    expect(init.method).toBe("POST");
+    mockFetch(json({ invoice_address: "fibt1cover", payment_hash: "nope", amount_shannons: 1 }));
+    await expect(new ProviderClient(BASE).coverInvoice("r1", 2)).rejects.toBeInstanceOf(ProviderProtocolError);
+    mockFetch(json({ reason: "fiber_unavailable" }, 502));
+    await expect(new ProviderClient(BASE).coverInvoice("r1", 2)).rejects.toBeInstanceOf(FiberUnavailableError);
+  });
+});
+
 describe("typed errors for every provider reason", () => {
   const table: [number, string, new (...a: never[]) => ProviderError][] = [
     [400, "unsupported_kind", UnsupportedKindError],
     [402, "no_credits", NoCreditsError],
     [404, "not_found", NotFoundError],
     [409, "not_settled", NotSettledError],
+    [409, "not_ready", NotReadyError],
+    [409, "covers_unavailable", CoversUnavailableError],
+    [429, "cover_limit", CoverLimitError],
     [429, "draft_limit", DraftLimitError],
     [429, "too_many_open", TooManyOpenError],
     [429, "open_limit", OpenLimitError],

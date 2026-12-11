@@ -1,9 +1,12 @@
 // The song: the preview plays while the key is on its way, then the "Unlocked" reveal, the full
 // player with a download, and the iterations panel. Lyrics/style/kind come from the provider and
-// are rendered as text only. Every src here is a blob: URL made by Job.tsx.
+// are rendered as text only. Every src here is a blob: URL made by Job.tsx (CoverCard makes its own).
 
 import { useState } from "react";
-import type { RequestView } from "../api/provider";
+import type { ProviderClient, RequestView } from "../api/provider";
+import type { ListenerNode } from "../fiber/ListenerNode";
+import type { ProviderEntry } from "../state/flow";
+import { CoverCard } from "./CoverCard";
 import { affordable, laterIterations, type IterAction } from "../state/flow";
 import { Spinner } from "./WalletParts";
 
@@ -21,6 +24,16 @@ export interface SongProps {
   iterSrc: Record<number, string>;
   onIterate: (action: IterAction, instruction?: string) => void;
   onNewSong: () => void;
+  /** What the cover card needs besides the view's `covers`; null while the provider's info is unknown. */
+  cover: CoverContext | null;
+}
+
+export interface CoverContext {
+  provider: ProviderClient;
+  node: ListenerNode;
+  entry: ProviderEntry;
+  requestId: string;
+  onChanged: () => void;
 }
 
 function credits(n: number): string {
@@ -54,6 +67,7 @@ export function Song(p: SongProps) {
           {p.unlockError && <p className="error-text" role="alert">{p.unlockError}</p>}
         </div>
       )}
+      {p.unlocked && p.fullSrc && p.view?.covers && p.cover && <CoverCard {...p.cover} covers={p.view.covers} />}
       {p.unlocked && p.fullSrc && p.view && <Iterations {...p} view={p.view} kind={kind} />}
     </section>
   );

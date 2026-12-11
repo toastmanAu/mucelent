@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Job } from "../state/flow";
 import { canRemove, Resume } from "./Resume";
 
-const view = (state: string) => ({ kind: "view" as const, view: { state, creditsLeft: 7, queuePosition: null, etaS: null, iterations: [] } });
+const view = (state: string) => ({ kind: "view" as const, view: { state, creditsLeft: 7, queuePosition: null, etaS: null, iterations: [], covers: null } });
 const job: Job = { providerUrl: "https://p.example", requestId: "r".repeat(32), paymentHash: "0x" + "ab".repeat(32), paidVia: "browser", byoUrl: null };
 const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { "content-type": "application/json" } });
 const stubState = (state: string) =>
