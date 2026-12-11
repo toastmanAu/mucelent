@@ -93,3 +93,94 @@ invoice is `Received`; the TLC is only failed back as it nears its own `tlc.expi
 (`DEFAULT_FINAL_TLC_EXPIRY_DELTA` = 24 h for the final hop). So the invoice expiry bounds how long a payer
 can start paying, not how long the provider may take to settle; the provider's own render timeout is what
 bounds the hold in practice. No code change was needed.
+
+## Cover art spike (Task 1 of the cover art plan, 2026-12-11)
+
+Two questions: does FLUX.2 klein 4B run on this card under ROCm, and does a 2 CKB hold invoice
+work end to end? **Verdict: GO** on both.
+
+### FLUX.2 klein 4B on the RX 7900 XTX
+
+Venv `/data/mucelent/venvs/flux`, built by `scripts/setup-flux.sh` (re-run once to check it is safe
+to repeat; exit 0, `torch.cuda.is_available(): True`, device `Radeon RX 7900 XTX`):
+
+| package | version |
+|---|---|
+| python | 3.12 |
+| torch | 2.14.1+rocm7.2 (HIP 7.2.53211, index `https://download.pytorch.org/whl/rocm7.2`) |
+| diffusers | 0.43.0 (`Flux2KleinPipeline`) |
+| transformers | 5.27.0 |
+| accelerate | 1.16.0 |
+| safetensors | 0.8.0 |
+| pillow | 13.0.0 |
+| huggingface-hub | 2.7.0 |
+
+Weights: `black-forest-labs/FLUX.2-klein-4B` at revision `e7b7dc27f91deacad38e78976d1f2b499d76a294`,
+diffusers layout only (the top-level single-file checkpoint and README JPEGs are skipped), 15 GB in
+`/data/mucelent/cache/flux2-klein-4b`. Components: Qwen3 text encoder (8.0 GB bf16), transformer
+(7.8 GB), VAE (0.17 GB). No `HSA_OVERRIDE_GFX_VERSION` needed; bf16 throughout.
+
+Test: `scripts/spike/flux_klein.py OUT_DIR`, one prompt, seeds 1–4, 1024×1024, 4 steps (the model
+is step-distilled; diffusers ignores `guidance_scale`). The broker's queue was empty for every run,
+but its Stable Audio 3 runner stayed resident (~6.1 GB) and another user process held ~0.8 GB, so
+**about 6.5–6.7 GiB of the card was taken before each run**. The broker only unloads a model on a
+kind switch, so this is what a cover job will meet only if it runs outside the broker; inside the
+broker, the previous model is unloaded first.
+
+| run | load | s / image (seeds 1–4) | torch peak (load / renders) | device peak (all processes) | images |
+|---|---:|---|---|---|---|
+| A. everything on GPU | – | OOM in the VAE decode of seed 1 | 15.59 GiB + a 2.25 GiB request | card full | – |
+| B. text encoder to CPU after encoding, cold MIOpen db | 9.3 s | 192.9, 16.5, 5.9, 2.8 | 15.21 / – GiB (renders not split in this run) | 23.91 GiB | 4 good |
+| C. as B, `--no-miopen` (cudnn off) | 11.2 s | 3.0, 2.8, 2.8, 2.8 | 15.21 / 13.31 GiB | 22.14 GiB | **seed 1 good, seeds 2–4 corrupt** |
+| D. as B, warm MIOpen db | 8.8 s | 4.3, 7.8, 4.1, 6.5 (mean 5.7) | 15.21 / 13.31 GiB | 23.90 GiB (baseline 6.52, delta 17.38) | 4 good, identical to B |
+
+Load time includes moving the weights to the GPU; the page cache was warm (weights read once
+before by the setup check). Run A asked for 15.59 GiB of weights plus 2.25 GiB for one decoder
+convolution with only 1.36 GiB free, so on an otherwise empty card the all-on-GPU peak is at least
+~18 GiB; it was not measured because the broker's resident model could not be evicted without
+touching the broker. The torch peak during load (15.21 GiB) is the moment both the text encoder and
+the transformer are on the GPU, before the encoder moves to the CPU.
+
+The four images of B and D are distinct, coherent, on-prompt (lighthouse, aurora, cliff, sea), with
+no NaN or black frames. Samples: `/data/mucelent/samples/cover-spike/` (not committed).
+
+### ROCm findings
+
+1. **First decode in a cold MIOpen database takes ~3 minutes** (run B, seed 1: 193 s; seeds 2
+   and 3 were still slower, 16.5 s and 5.9 s, before settling at 2.8 s). MIOpen stores what it finds in `~/.cache/miopen` (user find-db), so a later
+   process for the same user starts warm: run D's first image took 4.3 s. Whoever runs cover jobs
+   should run as this user, or expect one slow first render per machine.
+2. **Do not disable cudnn/MIOpen for this VAE.** The YuE2 fix (`torch.backends.cudnn.enabled =
+   False`, rocm-notes YuE2 item 2) made renders fast (2.8 s) but **silently corrupted** seeds 2–4:
+   the bottom ~15% of each image became a band of coloured noise and the rest went washed out and
+   noisy. The log showed `HIPCachingAllocator ... OOM ... while trying to allocate 4831838208 bytes`
+   during that run, yet no exception reached Python and the frames passed the script's
+   blank-frame check (pixel std 26–27). Cause not isolated (PyTorch's own convolution path under
+   memory pressure is the suspect). With MIOpen on, B and D produced identical pixel statistics.
+   A cover runner must look at more than "not blank" if it ever changes conv backends.
+3. Text encoder off the GPU after encoding saves ~7.5 GiB at render time and costs nothing per
+   image when one prompt serves all four renders.
+4. Cosmetic: diffusers warns `torch_dtype` is deprecated (use `dtype=`), and that the VAE config's
+   `force_upcast` is unused.
+
+### 2 CKB hold invoices (provider-b <- listener fnn, live testnet)
+
+`python3 scripts/spike/cover_invoice.py`: the listener fnn (RPC 8252) was not running, so the
+script started it with `ops/fnn/run.sh listener` and stopped it by PID at the end. Channel
+`0x45fa56df…ac73` was `ChannelReady` (listener local 100 CKB). For each round a fresh K, a 2 CKB
+(`200_000_000` shannons) hold invoice on provider-b for sha256(K), expiry 600 s:
+
+| round | payment hash | Received after pay | settle -> payer Success |
+|---|---|---:|---:|
+| 1 | `0x34b8fde3614ea026b25b2e765cdca7d21040c120e9939ec6630e429471f6ed91` | 1.0 s | 2.0 s from pay |
+| 2 | `0x44f840899e310fdececc7dcc8c1493012524a300312d79f112c76a7f5259c9cc` | 1.0 s | 2.0 s from pay |
+
+Both invoices read `Paid` on provider-b; the listener's `get_payment` returned `Success` with a
+preimage equal to its K for each, and a re-check after both rounds returned both preimages again.
+K was never printed or logged. No code change was needed: 2 CKB clears every fnn floor.
+
+### Verdict: GO
+
+FLUX.2 klein 4B runs on this card with stock ROCm 7.2 PyTorch wheels, bf16, MIOpen at its default:
+~4–8 s per 1024×1024 image once MIOpen is warm, ~9 s load, ~17.4 GiB device-level delta with the
+text encoder moved to the CPU after encoding. The 2 CKB hold invoice flow works, twice in a row.
