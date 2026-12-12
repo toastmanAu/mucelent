@@ -6,6 +6,7 @@ import type { Directory } from "../App";
 import type { ProviderEntry } from "../state/flow";
 import { presetById, STYLE_GROUPS, styleFor } from "../state/stylePresets";
 import type { DraftText } from "./Draft";
+import { RecordLoader } from "./WalletParts";
 
 export interface IdeaProps {
   idea: string;
@@ -135,6 +136,7 @@ export function Idea({ idea, kind, preset = "", directory, drafter, allLimited, 
       {allLimited && drafter === null && <p className="body warn" role="status">Free drafts are limited to 6 an hour with each provider, and you've used them all this hour. Try again later.</p>}
       {drafter && <p className="help">The draft is written by <span className="name">{drafter.info.name}</span>. Drafts are free.</p>}
       {error && <p className="error-text" role="alert">{error}</p>}
+      {busy && (<><RecordLoader /><p className="body status loader-caption" role="status">Writing your draft. This takes about half a minute.</p></>)}
       <div className="actions">
         <button type="submit" className="btn btn-primary" disabled={!drafter || busy || idea.trim() === ""}>
           {busy ? "Writing…" : "Write the draft"}

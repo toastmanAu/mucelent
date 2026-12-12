@@ -19,7 +19,7 @@ import {
   type WalletEvent,
   type WalletState,
 } from "./walletMachine";
-import { AddressRow, ByoPanel, FaucetLink, formatCkb, KeyNotice, Spinner, TxLink } from "./WalletParts";
+import { AddressRow, ByoPanel, FaucetLink, formatCkb, KeyNotice, RecordLoader, Spinner, TxLink } from "./WalletParts";
 import "./Wallet.css";
 
 export const KEY_NOTICE_STORAGE_KEY = "mucelent.keyNoticeDismissed";
@@ -357,7 +357,8 @@ function StateView({ state, provider, price, now, onEvent, onTopUp }: StateViewP
       return (
         <>
           <Title>{`Opening your channel with ${name}`}</Title>
-          <p className="body status"><Spinner /><span className="elapsed">{`${Math.max(0, Math.floor((now - state.since) / 1000))} s`}</span></p>
+          <RecordLoader />
+          <p className="body status loader-caption"><span className="elapsed">{`${Math.max(0, Math.floor((now - state.since) / 1000))} s`}</span></p>
           <p className="help">Usually a minute or two while the funding transaction confirms. Keep this page open.</p>
         </>
       );

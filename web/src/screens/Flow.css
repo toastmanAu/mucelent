@@ -67,9 +67,6 @@ a.btn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px
 .stat { display: flex; flex-direction: column; gap: var(--space-0-5); background: var(--color-bg); border-radius: var(--radius-control); padding: var(--space-1-5) var(--space-2); }
 .stat-label { font-size: var(--text-xs); font-weight: var(--weight-medium); letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-text-subtle); }
 .stat-value { font-size: var(--text-lg); font-weight: var(--weight-bold); font-variant-numeric: tabular-nums; }
-.progress-bar { height: 4px; border-radius: var(--radius-pill); background: var(--color-surface-raised); overflow: hidden; }
-.progress-bar span { display: block; width: 30%; height: 100%; background: var(--color-accent); border-radius: inherit; animation: slide 1.6s ease-in-out infinite; }
-@keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(340%); } }
 
 /* song */
 .song { gap: var(--space-3); }
@@ -128,7 +125,7 @@ a.btn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px
 .resume-item:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .reveal, .reveal-title, .progress-bar span { animation: none; }
+  .reveal, .reveal-title { animation: none; }
 }
 
 @media (max-width: 480px) {

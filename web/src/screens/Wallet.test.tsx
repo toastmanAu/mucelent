@@ -83,6 +83,7 @@ describe("Wallet (brief)", () => {
     await flush();
     expect(screen.getByRole("heading", { name: "Opening your channel with Night Owl Studio" })).toBeTruthy();
     expect(screen.getByText("0 s")).toBeTruthy();
+    expect(document.querySelector(".record-loader")).not.toBeNull();
     await flush(3_000);
     expect(screen.getByText("3 s")).toBeTruthy();
   });

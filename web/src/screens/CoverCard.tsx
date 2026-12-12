@@ -26,7 +26,7 @@ import {
 import type { ProviderEntry } from "../state/flow";
 import { useLifetime } from "./lifetime";
 import { openErrorMessage, providerPeer } from "./walletMachine";
-import { formatCkb, Spinner } from "./WalletParts";
+import { formatCkb, RecordLoader, Spinner } from "./WalletParts";
 
 const KEY_RETRY_MS = 3_000;
 /** After a send the node refused (not "already sent"), how long to wait for a payment to show up. */
@@ -327,7 +327,7 @@ export function CoverCard({ provider, node, entry, requestId, covers, onChanged,
           </div>
         </>
       )}
-      {covers.state === "making" && <p className="body status"><Spinner />Making four covers…</p>}
+      {covers.state === "making" && (<><RecordLoader /><p className="body status loader-caption">Making four covers…</p></>)}
       {covers.state === "failed" && (
         <>
           <p className="body">The covers didn't come out. You can try once more.</p>

@@ -143,6 +143,7 @@ describe("CoverCard", () => {
     expect(world.calls).toContain(`POST ${BASE}/requests/${RID}/covers`);
     rerenderWith(set("making"));
     expect(screen.getByText("Making four covers…")).toBeTruthy();
+    expect(document.querySelector(".record-loader")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Create cover art" })).toBeNull();
   });
 

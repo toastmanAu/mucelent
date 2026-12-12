@@ -49,8 +49,19 @@ export function TxLink({ hash }: { hash: string }) {
   );
 }
 
+/** The small turning record beside a short status line. */
 export function Spinner() {
   return <span className="spinner" aria-hidden="true" />;
+}
+
+/** The large turning record for the long waits. Decoration only: the text beside it says what is happening. */
+export function RecordLoader() {
+  return (
+    <div className="record-loader" aria-hidden="true">
+      <span className="record" />
+      <span className="tonearm" />
+    </div>
+  );
 }
 
 interface KeyNoticeProps {
