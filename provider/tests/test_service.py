@@ -280,7 +280,7 @@ async def test_draft_without_style_sends_no_style_param(env):
 
 
 @pytest.mark.parametrize("style", ["", "   ", "a" * 201, "pop\nrock", "pop\rrock", "pop\x00", "pop\x1b[0m",
-                                   "pop\u2028rock", "pop\trock", 5, ["pop"]])
+                                   "pop\u2028rock", "pop\trock", "pop\u202erock", "pop\u200brock", "\ufeffpop", 5, ["pop"]])
 async def test_bad_draft_style_is_refused_and_not_counted(env, style):
     r = await env.client.post("/drafts", json={"idea": "rain", "kind": "song", "style": style})
     assert r.status_code == 422
@@ -525,7 +525,7 @@ async def test_iteration_spends_credits_and_returns_plain_audio(env):
     assert r.json() == {"n": 2, "credits_left": 7}
     assert env.broker.submitted[-1] == ("lyrics", {
         "idea": "a song about rain", "kind": "song", "previous_lyrics": "[verse]\nrain",
-        "instruction": "more rain", "seconds": service.SONG_SECONDS})
+        "instruction": "more rain", "seconds": service.SONG_SECONDS, "style": "ambient"})
     await env.svc.tick()
     it2 = (await env.client.get(f"/requests/{rid}")).json()["iterations"][2]
     assert (it2["lyrics"], it2["style"]) == (env.broker.lyrics_result["lyrics"],
@@ -1028,3 +1028,14 @@ async def test_song_invoice_the_node_never_lets_go_of_is_given_up_at_the_ceiling
 
 def test_the_ceiling_outlasts_any_held_payment():
     assert service.HELD_CEILING_S >= service.INVOICE_EXPIRY_S + 24 * 3600 + 3600
+
+
+@pytest.mark.parametrize("style,sent", [
+    ("shoegaze, hazy, layered guitars", "shoegaze, hazy, layered guitars"),  # kept: the rewrite is words only
+    ("  dream pop  ", "dream pop"),
+    ("a" * 201, None),          # the broker would refuse it: fall back to a model-written style
+    ("pop\nrock", None),
+    ("pop\u202erock", None),
+])
+def test_rewrite_style_follows_the_broker_rule(style, sent):
+    assert service.rewrite_style(style) == sent

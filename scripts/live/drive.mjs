@@ -5,7 +5,8 @@
 //                                      start the broker again, then one more request must unlock
 //   node scripts/live/drive.mjs cover  full song purchase, then Create cover art -> four previews -> unlock one (2 CKB)
 //                                      -> reload (it unlocks again without paying) -> unlock a second one
-// Env: SITE_URL (default http://127.0.0.1:8480), PROFILE, OUT (screenshots + console log), PROVIDER (button name).
+// Env: SITE_URL (default http://127.0.0.1:8480), PROFILE, OUT (screenshots + console log), PROVIDER (button name),
+//      STYLE (a preset label, e.g. Synthwave).
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import os from "node:os";
@@ -16,6 +17,7 @@ const SITE = process.env.SITE_URL ?? "http://127.0.0.1:8480";
 const PROFILE = process.env.PROFILE ?? `${os.homedir()}/.local/share/mucelent/live-browser`;
 const OUT = process.env.OUT ?? "/data/mucelent/samples/live";
 const PROVIDER = process.env.PROVIDER ?? "Night Owl Studio";
+const STYLE = process.env.STYLE ?? ""; // a preset's label in the Style menu; empty = "Surprise me"
 mkdirSync(OUT, { recursive: true });
 const t0 = Date.now();
 const stamp = () => ((Date.now() - t0) / 1000).toFixed(1).padStart(7);
@@ -48,11 +50,16 @@ async function until(label, pred, timeoutMs) {
 async function ideaToProvider(idea) {
   await until("idea screen", () => visible(page.getByLabel("Your idea")), 60_000);
   await page.getByLabel("Your idea").fill(idea);
+  if (STYLE) {
+    await page.getByLabel("Style").selectOption({ label: STYLE });
+    log(`style preset: ${STYLE}`);
+  }
   await snap("idea");
   log("click Write the draft");
   await page.getByRole("button", { name: "Write the draft" }).click();
   await until("draft written", async () => ((await page.getByRole("textbox", { name: "Lyrics" }).inputValue().catch(() => "")) || "").length > 20, 300_000);
   await snap("draft");
+  log(`draft style: ${await page.getByRole("textbox", { name: "Style" }).inputValue().catch(() => "?")}`);
   await page.getByRole("button", { name: "Choose a provider" }).click();
   await until("provider list", () => visible(page.getByRole("button", { name: `Choose ${PROVIDER}` })), 60_000);
   await snap("providers");

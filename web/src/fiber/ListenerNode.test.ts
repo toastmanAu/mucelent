@@ -861,6 +861,30 @@ describe("waiting for a channel keeps the peer connected", () => {
   });
 });
 
+describe("waiting for a channel does not hammer a peer that will not stay connected", () => {
+  it("spaces its dials out while the link stays down", async () => {
+    let dialled = 0, heldOnce = false;
+    const r = rpcFetch((m) => {
+      if (m === "connect_peer") { dialled++; return {}; }
+      // The first dial holds just long enough for the open to start; after that every dial
+      // "succeeds" and the link never holds.
+      if (m === "list_peers") {
+        if (dialled === 1 && !heldOnce) { heldOnce = true; return { peers: [{ pubkey: PROVIDER_A }] }; }
+        return { peers: [] };
+      }
+      if (m === "list_channels") return { channels: [{ channel_id: "0x" + "11".repeat(32), pubkey: PROVIDER_A,
+        state: { state_name: "AwaitingChannelReady" }, local_balance: "0x" + (100n * CKB).toString(16) }] };
+      return nodeInfo();
+    });
+    const node = new RpcNode("http://127.0.0.1:8252", { fetch: r.fn, timing: { ...FAST, pollMs: 10, peerConnectTimeoutMs: 20, channelReadyTimeoutMs: 300 } });
+    await expect(node.openChannel(PROVIDER_A, WS_A)).rejects.toBeInstanceOf(ChannelOpenTimeoutError);
+    const polls = r.calls.filter((c) => c.method === "list_channels").length;
+    const dials = r.calls.filter((c) => c.method === "connect_peer").length;
+    expect(polls).toBeGreaterThan(8);
+    expect(dials).toBeLessThan(polls / 2); // one dial per 3 polls, not one per poll
+  });
+});
+
 describe("keepConnected (the song screen holds the provider link open)", () => {
   it("dials when the link is down, leaves a live link alone, and stops when aborted", async () => {
     let up = false;
@@ -883,6 +907,19 @@ describe("keepConnected (the song screen holds the provider link open)", () => {
     const after = r.calls.length;
     await new Promise((res) => setTimeout(res, 30));
     expect(r.calls.length).toBe(after);
+  });
+
+  it("survives an unexpected error from the node and checks again next round", async () => {
+    // Not a FiberError: the transport wraps its own failures, so this stands for a bug or a
+    // wasm-side throw below it.
+    let checks = 0;
+    const node = new RpcNode("http://127.0.0.1:8252", { fetch: rpcFetch(() => nodeInfo()).fn, timing: FAST });
+    (node as unknown as { call: () => Promise<unknown> }).call = async () => { checks++; throw new TypeError("boom"); };
+    const ac = new AbortController();
+    const done = node.keepConnected(PROVIDER_A, WS_A, ac.signal, 5);
+    await vi.waitFor(() => expect(checks).toBeGreaterThanOrEqual(3));
+    ac.abort();
+    await done;
   });
 
   it("refuses an address the node cannot dial before starting", async () => {

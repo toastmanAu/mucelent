@@ -356,7 +356,7 @@ def test_instrumental_combined_style_trimmed_at_tag_boundary(tmp_path):
 
 
 @respx.mock
-@pytest.mark.parametrize("style", ["", "   ", "a" * 201, "pop\nrock", "pop\x00", "pop\x1b[31m", "pop x", 5, ["pop"]])
+@pytest.mark.parametrize("style", ["", "   ", "a" * 201, "pop\nrock", "pop\x00", "pop\x1b[31m", "pop x", "pop\u202erock", "pop\u200brock", "\ufeffpop", 5, ["pop"]])
 def test_bad_style_param_raises_before_model_call(tmp_path, style):
     route = respx.post(f"{URL}/api/chat").mock(return_value=reply_fields(lyrics=GOOD))
     for kind in ("song", "instrumental"):

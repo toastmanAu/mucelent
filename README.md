@@ -67,8 +67,8 @@ Works, end to end, on CKB testnet (tx hashes in [docs/operating.md](docs/operati
 - idea → draft → provider → top-up → channel → hold-invoice payment → render → settle → decrypt →
   a new version on credits, from the in-browser node;
 - the same purchase from a listener's own `fnn` over RPC, including resuming after a page reload;
-- drafts from a style preset, for a song and for an instrumental (drafts only: no paid render has
-  been run from a preset draft yet);
+- a preset draft through to a paid song, cover art and a lyrics rewrite that keeps the style, on
+  the second provider;
 - the refund drill: the GPU broker is stopped mid-render, the provider cancels, the browser shows
   "Render failed — your payment was returned";
 - cover art through the public site: four free previews in 47 s, two covers unlocked at 2 CKB each

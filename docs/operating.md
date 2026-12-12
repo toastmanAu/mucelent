@@ -416,8 +416,36 @@ the idea. The style stays editable on the draft screen.
 
 Checked live on the two providers after deploy: a song draft with a shoegaze preset returned the
 preset's tags unchanged with full lyrics in 35 s; an instrumental draft returned the preset plus
-five added tags in 9 s; a two-line style was refused with 422. Not checked: a paid render from a
-preset draft, and the menu on a phone.
+five added tags in 9 s; a two-line style was refused with 422. Not checked: the menu on a phone.
+
+**Paid run from a preset, on the second provider (2026-12-12, public site, fresh browser
+profile, `STYLE=Synthwave PROVIDER="Loop Garage" scripts/live/drive.mjs cover`).** The first live
+cover unlock on Loop Garage and the first paid render from a preset draft.
+
+| Step | Result |
+|---|---|
+| Preset draft | 37 s; Style field showed the Synthwave preset's tags with the vocal tag |
+| Top-up to pay screen | 26 s top-up, 58 s channel open |
+| 12 CKB hold invoice, settled | request `3da6753ce122426c8ee0c27920244605`, payment hash `0xbc09235bd0dd669894b93a5c5ae4d5a4ab21bedbf266be776b10cab18422ccb2`; pay to unlocked 130 s |
+| Create cover art | four previews in 52.2 s |
+| Cover 1, 2 CKB | `0xd41f8ad965e1ee454d57b2b1ee74f374bab848ca2cd2b2e6fcbfbde7815f6c4b`, 3.0 s click to image |
+| Reload | cover 1 unlocked again with no payment |
+| Cover 3, 2 CKB | `0x086dc7bea3cf43600c498367972ef0f2c0f06234250738087dffbf8c9f26b7d8`, 3.0 s |
+
+The stored request style is the preset's tags, unchanged. Nobody listened to the song in this
+run, so how well the render follows the preset is not judged here.
+
+**Review of the presets and connection fixes (2026-12-12).** An independent review returned
+"approve with minors" and one real gap: a paid lyrics rewrite did not pass the song's style to
+the text model, so the rewrite came back with a style the model made up, and the next render used
+it. Fixed: a rewrite now keeps the song's style when the broker would accept it (one printable
+line, at most 200 characters) and falls back to a model-written style otherwise. Checked live on
+the request above: a rewrite returned the Synthwave tags unchanged. Also fixed from the review:
+the keep-alive now survives any error and tries again next round; the wait for a channel checks
+its deadline before dialling again; tests now pin the dial spacing and refuse bidi and zero-width
+characters in a style by name. Left as is: the three dial paths have no shared in-flight dial
+(what fnn does with a duplicate `connect_peer` was not checked), and the song screen's keep-alive
+effect has only one screen test.
 
 **Connection keep-alive.** On a phone run the link from the browser node to the provider's node
 dropped about 70 s into a channel open (provider log: `Peer not found` at 07:59:46 UTC, channel

@@ -522,6 +522,17 @@ class ProviderService:
 
 # ---- HTTP ----------------------------------------------------------------------
 
+def rewrite_style(style: str | None) -> str | None:
+    """The style to keep through a lyrics rewrite, or None if the broker would refuse it (a
+    request's style may be longer or looser than a draft's): the model then writes one."""
+    if not isinstance(style, str):
+        return None
+    style = style.strip()
+    if not 1 <= len(style) <= DRAFT_STYLE_MAX or not style.isprintable():
+        return None
+    return style
+
+
 class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -695,6 +706,9 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
                 params["seconds"] = SONG_SECONDS
             if body.instruction:
                 params["instruction"] = body.instruction
+            kept = rewrite_style(style)
+            if kept is not None:
+                params["style"] = kept  # a rewrite changes the words, not the listener's style
         else:
             kind, params = _render_job(body.action, lyrics, style)
         try:

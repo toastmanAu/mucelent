@@ -464,7 +464,8 @@ export abstract class FiberNodeBase implements ListenerNode {
     const peer = normalizePubkey(peerPubkey);
     const addr = this.nativeTransport ? validateNativeMultiaddr(wsAddr) : validateWsMultiaddr(wsAddr);
     while (!signal.aborted) {
-      await this.redialIfDropped(peer, addr);
+      // Any failure here is tried again next round: this loop must outlive one bad answer.
+      try { await this.redialIfDropped(peer, addr); } catch { /* next round */ }
       try { await sleep(everyMs, signal); } catch { return; }
     }
   }
@@ -585,12 +586,12 @@ export abstract class FiberNodeBase implements ListenerNode {
       else if (list !== undefined && seen) throw new ChannelClosedError(ch?.state ?? null);
       // The peer cannot send channel_ready over a dropped link (seen live on a phone: the
       // channel sat in AwaitingChannelReady until the next dial). Keep the link up while waiting.
-      if (Date.now() >= nextRedial && (await this.redialIfDropped(peer, address))) {
-        nextRedial = Date.now() + Math.min(5_000, this.timing.pollMs * 3);
-      }
       if (Date.now() >= deadline) {
         throw new ChannelOpenTimeoutError(
           `the channel was not ready after ${Math.round(this.timing.channelReadyTimeoutMs / 1000)} s${ch ? ` (state ${ch.state})` : ""}`);
+      }
+      if (Date.now() >= nextRedial && (await this.redialIfDropped(peer, address))) {
+        nextRedial = Date.now() + Math.min(5_000, this.timing.pollMs * 3);
       }
       await sleep(this.timing.pollMs, signal);
     }

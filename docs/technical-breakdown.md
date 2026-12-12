@@ -248,8 +248,9 @@ tasks had an independent review; the payment code also had a security-focused re
 one real gap (a key could be dropped for a payment that might still be held after a long node
 outage), fixed before go-live. A final whole-branch review returned "ready to merge".
 
-After style presets (2026-12-11): broker 207, provider 193, web 254 unit and 11 end-to-end. The
-presets have not had an independent review.
+After style presets and their review (2026-12-12): broker 210, provider 201, web 256 unit and 11
+end-to-end. An independent review of the presets and the connection fixes found one real gap (a
+paid lyrics rewrite dropped the chosen style), fixed and checked live.
 
 The same two latent patterns were in the older song payment path, and both are now fixed there
 as well: a stale invoice is given up only once the node has let go of it, and a failed settle
