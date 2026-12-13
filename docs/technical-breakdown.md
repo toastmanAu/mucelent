@@ -24,9 +24,24 @@ what happens when things fail, and the bugs the live testnet runs found. Live re
 at most 200 characters, checked at the provider and again in the broker; anything else is refused
 with 422 and the draft is not counted. With a style, a song draft asks the text model for lyrics
 only (a JSON schema with the single field `lyrics`) and returns the preset's tags unchanged. An
-instrumental draft drops the vocal tag and asks the model for a few extra tags, which are appended
-up to the 200-character limit. The style reaches the model inside a `<style>` tag that the system
+instrumental draft drops the vocal tag and keeps the preset as the genre of its track brief. The
+style reaches the model inside a `<style>` tag that the system
 prompt declares to be data, like the idea itself.
+
+**Instrumental briefs.** An instrumental has no lyrics, so the text model fills a brief instead:
+genre, mood, instruments, tempo in BPM, arrangement and sound, as a JSON schema with every field
+required. The system prompt tells it to keep anything the listener stated outright and to fill in
+only the rest. The broker checks each field (the tempo must be a whole number from 40 to 220),
+cleans it to one line, and composes the Stable Audio prompt itself, as labelled parts joined by
+` | ` and at most 500 characters (`compose_brief` in `broker/mucelent_broker/backends/text.py`).
+The arrangement is worded "starts with…, builds as…, ends with…": over three seeds that phrasing
+gave a quieter intro and a clearer fade than a list of stages, which measured the same as no
+arrangement at all.
+
+**The payment on screen.** `web/src/screens/FiberTrail.tsx` draws the hold invoice's progress on
+the pay, progress and song screens: the payment hash and the steps Held, Delivered, Settled. Its
+stage comes from the same phase the screens use, whose money facts come from the listener's own
+node. The component has no property for the preimage, so the key cannot be drawn.
 
 The site holds no listener funds and no listener keys. Browsers reach each provider's Fiber node
 over `wss` through a Cloudflare Tunnel.

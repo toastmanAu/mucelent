@@ -17,15 +17,20 @@ images first, and pay 2 CKB to unlock the one you want.
 
 1. **Idea.** You type something like "sad country song about my dog". You can leave the style
    to the model ("Surprise me") or pick one of 80 style presets in 12 genre groups, and then only
-   describe the subject.
+   describe the subject. For an instrumental the question changes to how the track should sound:
+   name instruments, a tempo, a mood or how it should build, and leave out whatever you like.
 2. **Draft.** A local text model (`qwen4:35b-a3b`, on Ollama) writes lyrics and a style. With a
-   preset chosen it writes the lyrics only, and the preset's tags are the style. Drafts are free:
-   six an hour per IP address, per provider. You can edit them.
+   preset chosen it writes the lyrics only, and the preset's tags are the style. An instrumental
+   has no words to write, so the model fills a track brief instead (genre, mood, instruments,
+   tempo, arrangement, sound), keeping anything you stated outright, and that brief is the prompt
+   for the music model. Drafts are free: six an hour per IP address, per provider. You can edit them.
 3. **Provider.** You pick a GPU provider. Each one shows its price, its models and its credit table.
    A song is rendered with YuE2 (vocals); an instrumental with Stable Audio 3.
 4. **Wallet.** A Fiber node starts in your browser tab. A testnet top-up button funds it, and it
    opens a channel straight to the provider. If you run your own `fnn`, you can use that instead.
 5. **Pay.** Your node pays a Fiber **hold invoice**. The money is locked in the channel, not spent.
+   From here on every screen carries a small "Fiber payment" trail: the payment hash and three
+   steps, Held, Delivered and Settled, with a line saying what the payment is doing right now.
 6. **Render.** The provider renders the song, encrypts it, and stores it.
 7. **Unlock.** The provider settles the invoice. Settling reveals the preimage, and the preimage
    *is* the song's key. Your browser checks it against the payment hash and decrypts the song.
@@ -36,6 +41,9 @@ images first, and pay 2 CKB to unlock the one you want.
    and the full image appears about 3 s later, with a Download button.
 
 If the render fails, the provider cancels the invoice and your payment goes back to your channel.
+
+Songs you have paid for are listed under "Your songs", named after the idea you typed, so you can
+close the page and come back to play one or spend its credits.
 
 ### Two ways round: pay first, or see first
 
@@ -69,6 +77,10 @@ Works, end to end, on CKB testnet (tx hashes in [docs/operating.md](docs/operati
 - the same purchase from a listener's own `fnn` over RPC, including resuming after a page reload;
 - a preset draft through to a paid song, cover art and a lyrics rewrite that keeps the style, on
   the second provider;
+- an instrumental from a one-line note: the brief kept the stated tempo and instruments in every
+  draft tried, and two 60 s renders measured at the tempo asked for (80 and 174 BPM). Wording the
+  arrangement as "starts with…, builds as…, ends with…" gave a clearer intro and fade than a list
+  of stages, over three seeds; a mid-track event such as a drop is not reliably followed;
 - the refund drill: the GPU broker is stopped mid-render, the provider cancels, the browser shows
   "Render failed — your payment was returned";
 - cover art through the public site: four free previews in 47 s, two covers unlocked at 2 CKB each
