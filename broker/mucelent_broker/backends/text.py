@@ -44,16 +44,16 @@ never invent specific numbers, dates, distances, durations or quotations. A vivi
 an invented precise one."""
 
 GENRE_LINE = """
-genre: genre and sub-genre in two to four words (for example "lo-fi hip hop")."""
+genre: genre and sub-genre in two to four words, under 60 characters (for example "lo-fi hip hop")."""
 
 BRIEF_FIELDS = GENRE_LINE + """
-mood: two or three mood words.
+mood: two or three mood words, under 50 characters.
 instruments: three to five instruments or sound sources, lead first, each with a word for its \
-character (for example "dusty felt piano, soft boom-bap drums, round bass").
+character, under 110 characters (for example "dusty felt piano, soft boom-bap drums, round bass").
 tempo_bpm: the tempo as a whole number of beats per minute.
-structure: how the piece develops over about one minute, as one short line of three or four stages \
-(for example "solo piano intro, drums and bass enter, full groove, gentle fade").
-sound: the production character in a few words (for example "warm tape saturation, wide stereo").
+structure: how the piece develops over about one minute, as one short line of three or four stages, \
+under 120 characters (for example "solo piano intro, drums and bass enter, full groove, gentle fade").
+sound: the production character in a few words, under 70 characters (for example "warm tape saturation, wide stereo").
 
 Anything the listener states outright, such as instruments, a tempo, a genre or how the piece should \
 build, is kept exactly; you fill in only what they left out. When the note is a scene or a feeling, \
@@ -94,8 +94,8 @@ BRIEF_MAX = 500  # the provider's cap on a request's style
 def _brief_schema(with_genre: bool) -> dict:
     names = [n for n in BRIEF_ORDER if with_genre or n != "genre"]
     props = {n: {"type": "integer" if n == "tempo_bpm" else "string"} for n in names}
-    required = [n for n in names if n == "tempo_bpm" or BRIEF_PARTS[n][2]]
-    return {"type": "object", "properties": props, "required": required}
+    # Every field is required of the model (it skips optional ones); compose_brief tolerates gaps.
+    return {"type": "object", "properties": props, "required": names}
 
 
 BRIEF_SCHEMA = _brief_schema(True)
@@ -173,7 +173,9 @@ def _clean_part(value: object, cap: int) -> str:
         raise _BadOutput
     if len(text) > cap:
         head = text[:cap + 1]
-        cut = max(head.rfind(","), head.rfind(" "))
+        cut = head.rfind(",")  # drop an unfinished tag whole; only a comma-less line is cut at a word
+        if cut <= 0:
+            cut = head.rfind(" ")
         text = (head[:cut] if cut > 0 else text[:cap]).strip(" ,.;")
     return text
 
