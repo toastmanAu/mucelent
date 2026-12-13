@@ -85,6 +85,10 @@ describe("songTitle", () => {
     expect(long.length).toBeLessThanOrEqual(60);
     expect(long.endsWith("…")).toBe(true);
   });
+  it("never cuts an emoji in half", () => {
+    const t = songTitle("x".repeat(58) + "🎵🎵🎵");
+    expect(t).toBe("x".repeat(58) + "🎵…");
+  });
 });
 
 describe("checkInvoice", () => {

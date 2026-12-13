@@ -28,6 +28,8 @@ describe("RequestsDb", () => {
     await db.save({ ...entry("c", 3), title: 42 as never });
     const rows = await db.listOpen();
     expect(rows.map((r) => r.title)).toEqual(["", "x".repeat(80), "A night drive"]);
+    await db.save({ ...entry("d", 0), title: "x".repeat(79) + "🎵" });
+    expect((await db.listOpen()).find((r) => r.requestId === "d")?.title).toBe("x".repeat(79));
     // saving again without a title (a retry) keeps the one already stored
     await db.save(entry("a", 1));
     expect((await db.listOpen()).find((r) => r.requestId === "a")?.title).toBe("A night drive");

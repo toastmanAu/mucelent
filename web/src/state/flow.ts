@@ -62,7 +62,8 @@ const MAX_SONG_TITLE = 60;
 /** A short name for a song: the idea's first line, on one line. */
 export function songTitle(idea: string): string {
   const line = (idea.trim().split("\n")[0] ?? "").replace(/\s+/g, " ").trim();
-  return line.length <= MAX_SONG_TITLE ? line : `${line.slice(0, MAX_SONG_TITLE - 1).trimEnd()}…`;
+  const chars = Array.from(line); // whole characters: a cut never splits an emoji
+  return chars.length <= MAX_SONG_TITLE ? line : `${chars.slice(0, MAX_SONG_TITLE - 1).join("").trimEnd()}…`;
 }
 
 export type Screen =

@@ -52,7 +52,7 @@
 
 /* "Your songs": each row reads as a track. */
 .songs-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
-.resume-list { gap: var(--space-1-5); }
+.card .resume-list { gap: var(--space-1-5); }
 .resume-list .resume-item { background: var(--color-surface-raised); border-color: transparent; padding: var(--space-1-5); gap: var(--space-1-5); justify-content: flex-start; }
 .resume-list .resume-item:hover { border-color: var(--color-accent); }
 .track-disc {
@@ -64,13 +64,15 @@
 .track-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .track-text .name { font-size: var(--text-base); line-height: var(--leading-tight); }
 .track-go { flex: none; color: var(--color-accent-hover); font-size: var(--text-sm); font-weight: var(--weight-medium); }
-.track-remove { align-self: flex-end; }
+.track-remove { align-self: flex-end; min-height: var(--touch-min); }
 
 @media (prefers-reduced-motion: reduce) { .hero-record { animation: none; } }
 
 @media (max-width: 480px) {
   .hero { padding: var(--space-6) var(--space-3) var(--space-3); }
   .hero-compact { padding-top: var(--space-4); }
+  /* Smaller and further into the corner, so its label clears the eyebrow on a 320 px screen. */
+  .hero-record { width: 192px; height: 192px; right: -88px; top: -88px; }
   .hero-sub { font-size: var(--text-base); line-height: var(--leading-body); }
   .hero-steps li { padding: var(--space-1); }
   .hero-actions .btn { flex: 1 1 100%; }

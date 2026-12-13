@@ -107,6 +107,7 @@ export function Pay({ entry, node, paidVia, byoUrl, db, request, onPaid, onQueue
     if (paying.current || state.kind !== "ready") return;
     paying.current = true;
     const { created, amount } = state;
+    const title = songTitle(request.idea);
     const signal = lifetime.current?.signal;
     const at = (step: string) => { if (!signal?.aborted) setState({ kind: "paying", created, amount, step }); };
     const refuse = async (message: string) => {
@@ -122,7 +123,7 @@ export function Pay({ entry, node, paidVia, byoUrl, db, request, onPaid, onQueue
         await db.save({
           providerUrl: entry.url, requestId: created.id, paymentHash: created.paymentHash,
           invoice: created.invoiceAddress, createdAt: Date.now(), paidVia, byoUrl: paidVia === "byo" ? byoUrl : null,
-          title: songTitle(request.idea),
+          title,
         });
         unsent.current = created.id;
       } catch {
@@ -143,7 +144,7 @@ export function Pay({ entry, node, paidVia, byoUrl, db, request, onPaid, onQueue
         // Anything else: the payment may be on its way. Watch it rather than offer a second payment.
       }
       unsent.current = null;
-      if (!signal?.aborted) onPaid({ providerUrl: entry.url, requestId: created.id, paymentHash: created.paymentHash, paidVia, byoUrl: paidVia === "byo" ? byoUrl : null, ...(songTitle(request.idea) ? { title: songTitle(request.idea) } : {}) });
+      if (!signal?.aborted) onPaid({ providerUrl: entry.url, requestId: created.id, paymentHash: created.paymentHash, paidVia, byoUrl: paidVia === "byo" ? byoUrl : null, ...(title ? { title } : {}) });
     } finally {
       paying.current = false;
     }

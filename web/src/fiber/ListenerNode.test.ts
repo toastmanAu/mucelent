@@ -885,6 +885,23 @@ describe("waiting for a channel does not hammer a peer that will not stay connec
   });
 });
 
+describe("waiting for a channel gives up at its deadline", () => {
+  it("does not dial again once the deadline has passed", async () => {
+    let dialled = 0;
+    const r = rpcFetch((m) => {
+      if (m === "connect_peer") { dialled++; return {}; }
+      // Up when the open starts (so it does not dial), down ever after.
+      if (m === "list_peers") return { peers: r.calls.filter((c) => c.method === "list_peers").length <= 1 ? [{ pubkey: PROVIDER_A }] : [] };
+      if (m === "list_channels") return { channels: [{ channel_id: "0x" + "11".repeat(32), pubkey: PROVIDER_A,
+        state: { state_name: "AwaitingChannelReady" }, local_balance: "0x" + (100n * CKB).toString(16) }] };
+      return nodeInfo();
+    });
+    const node = new RpcNode("http://127.0.0.1:8252", { fetch: r.fn, timing: { ...FAST, pollMs: 10, channelReadyTimeoutMs: 0 } });
+    await expect(node.openChannel(PROVIDER_A, WS_A)).rejects.toBeInstanceOf(ChannelOpenTimeoutError);
+    expect(dialled).toBe(0);
+  });
+});
+
 describe("keepConnected (the song screen holds the provider link open)", () => {
   it("dials when the link is down, leaves a live link alone, and stops when aborted", async () => {
     let up = false;

@@ -127,8 +127,8 @@ try {
   await page.reload();
   await until("reconnect prompt", async () =>
     (await visible(page.getByRole("heading", { name: "Reconnect your node" }))) ||
-    (await visible(page.getByRole("heading", { name: "Songs in progress" }))), 60_000);
-  if (await visible(page.getByRole("heading", { name: "Songs in progress" }))) {
+    (await visible(page.getByRole("heading", { name: "Your songs" }))), 60_000);
+  if (await visible(page.getByRole("heading", { name: "Your songs" }))) {
     await snap("resume-list");
     await page.locator(".resume-item").first().click();
     await until("reconnect prompt", () => visible(page.getByRole("heading", { name: "Reconnect your node" })), 30_000);

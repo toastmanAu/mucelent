@@ -22,7 +22,16 @@ export interface SavedRequest {
   title?: string;
 }
 const MAX_TITLE = 80;
-const cleanTitle = (t: unknown): string => (typeof t === "string" ? t.trim().slice(0, MAX_TITLE) : "");
+/** A string of at most MAX_TITLE UTF-16 units, never ending in half a character. */
+const cleanTitle = (t: unknown): string => {
+  if (typeof t !== "string") return "";
+  let out = "";
+  for (const ch of t.trim()) {
+    if (out.length + ch.length > MAX_TITLE) break;
+    out += ch;
+  }
+  return out;
+};
 
 export interface StoredRequest extends SavedRequest {
   done: boolean;
