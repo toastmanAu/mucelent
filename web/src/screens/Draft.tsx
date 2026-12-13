@@ -66,7 +66,7 @@ export function Draft({ idea, kind, preset = "", draft, draftBy, drafter, onChan
   return (
     <section className="card screen" aria-labelledby="draft-title">
       <p className="eyebrow">Step 2 of 5 · Draft by <span className="eyebrow-name">{draftBy.info.name}</span></p>
-      <h2 id="draft-title" className="title">{kind === "song" ? "Your lyrics and style" : "Your style"}</h2>
+      <h2 id="draft-title" className="title">{kind === "song" ? "Your lyrics and style" : "Your track brief"}</h2>
       <p className="body">Edit anything you like. The provider you pick next renders exactly this.</p>
       {kind === "song" && (
         <div className="field">
@@ -78,11 +78,19 @@ export function Draft({ idea, kind, preset = "", draft, draftBy, drafter, onChan
         </div>
       )}
       <div className="field">
-        <label htmlFor="style">Style</label>
-        <input
-          id="style" className="input" maxLength={MAX_STYLE} value={draft.style}
-          onChange={(e) => onChange({ ...draft, style: e.target.value })}
-        />
+        <label htmlFor="style">{kind === "song" ? "Style" : "Track brief"}</label>
+        {kind === "song" ? (
+          <input
+            id="style" className="input" maxLength={MAX_STYLE} value={draft.style}
+            onChange={(e) => onChange({ ...draft, style: e.target.value })}
+          />
+        ) : (
+          // The brief is one long line for the music model: shown wrapped, stored without line breaks.
+          <textarea
+            id="style" className="textarea" rows={5} maxLength={MAX_STYLE} value={draft.style}
+            onChange={(e) => onChange({ ...draft, style: e.target.value.replace(/\s*\n\s*/g, " ") })}
+          />
+        )}
         {!styleOk && <span className="help">Describe the style so the provider knows what to render.</span>}
       </div>
       {error && <p className="error-text" role="alert">{error}</p>}

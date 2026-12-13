@@ -59,6 +59,22 @@ export function presetStyle(id: string | undefined, kind: Kind): string | undefi
   return preset ? styleFor(preset, kind) : undefined;
 }
 
+// A song starts from what it is about; an instrumental has no words, so its note is about the sound
+// itself and the drafting model turns it into a track brief.
+const IDEA_COPY: Record<Kind, { title: string; label: string; placeholder: string; help?: string }> = {
+  song: {
+    title: "What should your song be about?",
+    label: "Your idea",
+    placeholder: "A night drive through a sleeping city, windows down",
+  },
+  instrumental: {
+    title: "How should your track sound?",
+    label: "Describe the track",
+    placeholder: "Slow lo-fi beat around 80 BPM, dusty piano and soft drums, builds gently then fades",
+    help: "Name instruments, a tempo, a mood or how it should build. The studio fills in whatever you leave out.",
+  },
+};
+
 export function Idea({ idea, kind, preset = "", directory, drafter, allLimited, onIdea, onKind, onPreset, onDrafted, onLimit }: IdeaProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -92,17 +108,19 @@ export function Idea({ idea, kind, preset = "", directory, drafter, allLimited, 
 
   const none = directory.status !== "loading" && drafter === null && !allLimited;
 
+  const copy = IDEA_COPY[kind];
   return (
     <form className="card screen" onSubmit={(e) => void submit(e)} aria-labelledby="idea-title">
       <p className="eyebrow">Step 1 of 5 · Your idea</p>
-      <h2 id="idea-title" className="title">What should your song be about?</h2>
+      <h2 id="idea-title" className="title">{copy.title}</h2>
       <div className="field">
-        <label htmlFor="idea">Your idea</label>
+        <label htmlFor="idea">{copy.label}</label>
         <textarea
           id="idea" className="textarea" rows={4} maxLength={MAX_IDEA} value={idea}
-          placeholder="A night drive through a sleeping city, windows down"
+          placeholder={copy.placeholder} aria-describedby={copy.help ? "idea-help" : undefined}
           onChange={(e) => onIdea(e.target.value)}
         />
+        {copy.help && <span id="idea-help" className="help">{copy.help}</span>}
       </div>
       <div className="field">
         <label htmlFor="style">Style</label>

@@ -350,3 +350,37 @@ describe("style presets on the idea screen", () => {
     expect(draftBodies()[0]!.style).toBe(styleFor(presetById("electronic-synthwave")!, "song"));
   });
 });
+
+describe("an instrumental asks for a track, not a song idea", () => {
+  function renderIdea(kind: "song" | "instrumental") {
+    render(<Idea idea="" kind={kind} directory={{ status: "ok", entries: [entry] }} drafter={entry} allLimited={false}
+      onIdea={() => {}} onKind={() => {}} onDrafted={() => {}} onLimit={() => {}} />);
+  }
+
+  it("the idea screen asks how the track should sound and prompts for instruments, tempo and shape", () => {
+    renderIdea("instrumental");
+    expect(screen.getByRole("heading", { name: "How should your track sound?" })).toBeTruthy();
+    const box = screen.getByLabelText("Describe the track") as HTMLTextAreaElement;
+    expect(box.placeholder).toMatch(/BPM/);
+    expect(screen.getByText(/Name instruments, a tempo, a mood or how it should build/)).toBeTruthy();
+    expect(screen.queryByLabelText("Your idea")).toBeNull();
+  });
+
+  it("a song keeps the idea wording", () => {
+    renderIdea("song");
+    expect(screen.getByRole("heading", { name: "What should your song be about?" })).toBeTruthy();
+    expect(screen.getByLabelText("Your idea")).toBeTruthy();
+    expect(screen.queryByText(/Name instruments/)).toBeNull();
+  });
+
+  it("the draft screen shows the brief in a multi-line box and keeps it on one line", () => {
+    const onChange = vi.fn();
+    render(<Draft idea="x" kind="instrumental" draft={{ lyrics: "", style: "Genre: ambient | Tempo: 70 BPM" }}
+      draftBy={entry} drafter={entry} onChange={onChange} onBack={() => {}} onNext={() => {}} onLimit={() => {}} />);
+    expect(screen.getByRole("heading", { name: "Your track brief" })).toBeTruthy();
+    const box = screen.getByLabelText("Track brief");
+    expect(box.tagName).toBe("TEXTAREA");
+    fireEvent.change(box, { target: { value: "Genre: ambient\n| Tempo: 72 BPM" } });
+    expect(onChange).toHaveBeenCalledWith({ lyrics: "", style: "Genre: ambient | Tempo: 72 BPM" });
+  });
+});
