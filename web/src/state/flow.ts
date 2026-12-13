@@ -54,6 +54,15 @@ export interface Job {
   paidVia: PaidVia;
   /** That fnn's RPC URL (never its token); null for the browser node. */
   byoUrl: string | null;
+  /** A short name for the song, when one was stored with it. */
+  title?: string;
+}
+
+const MAX_SONG_TITLE = 60;
+/** A short name for a song: the idea's first line, on one line. */
+export function songTitle(idea: string): string {
+  const line = (idea.trim().split("\n")[0] ?? "").replace(/\s+/g, " ").trim();
+  return line.length <= MAX_SONG_TITLE ? line : `${line.slice(0, MAX_SONG_TITLE - 1).trimEnd()}…`;
 }
 
 export type Screen =
@@ -73,6 +82,7 @@ export function startScreen(open: StoredRequest[]): Screen {
   const jobs = open.map((r): Job => ({
     providerUrl: r.providerUrl, requestId: r.requestId, paymentHash: r.paymentHash,
     paidVia: r.paidVia === "byo" ? "byo" : "browser", byoUrl: r.paidVia === "byo" ? r.byoUrl ?? null : null,
+    ...(typeof r.title === "string" && r.title !== "" ? { title: r.title } : {}),
   }));
   if (jobs.length === 0) return { kind: "idea" };
   if (jobs.length === 1 && open[0]!.unlocked !== true) return { kind: "job", job: jobs[0]! };

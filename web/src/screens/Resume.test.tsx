@@ -22,6 +22,33 @@ describe("canRemove", () => {
   });
 });
 
+describe("Resume rows", () => {
+  it("names a song by its idea, with the studio and status beside it", async () => {
+    stubState("settled");
+    const entries = [{ url: "https://p.example", info: { name: "Night Owl Studio" } }] as never;
+    render(<Resume jobs={[{ ...job, title: "A night drive" }]} entries={entries} onOpen={() => {}} onRemove={() => {}} onNewSong={() => {}} />);
+    const row = await screen.findByRole("button", { name: /A night drive/ });
+    expect(row.textContent).toContain("Night Owl Studio");
+    expect(await screen.findByText(/Unlocked · 7 credits left/)).toBeTruthy();
+  });
+  it("falls back to the studio's name for a song saved before titles existed", () => {
+    stubState("settled");
+    const entries = [{ url: "https://p.example", info: { name: "Night Owl Studio" } }] as never;
+    render(<Resume jobs={[job]} entries={entries} onOpen={() => {}} onRemove={() => {}} onNewSong={() => {}} />);
+    expect(screen.getByRole("button", { name: /Song by Night Owl Studio/ })).toBeTruthy();
+  });
+  it("makes starting a new song the one primary action, under the headline", () => {
+    stubState("settled");
+    const onNewSong = vi.fn();
+    const { container } = render(<Resume jobs={[job]} entries={[]} onOpen={() => {}} onRemove={() => {}} onNewSong={onNewSong} />);
+    expect(container.querySelector(".hero")).toBeTruthy();
+    const primary = container.querySelectorAll(".btn-primary");
+    expect(primary.length).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "Start a new song" }));
+    expect(onNewSong).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("Resume", () => {
   const show = () => render(<Resume jobs={[job]} entries={[]} onOpen={() => {}} onRemove={() => {}} onNewSong={() => {}} />);
 

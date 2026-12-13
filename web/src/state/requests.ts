@@ -18,7 +18,12 @@ export interface SavedRequest {
   paidVia: PaidVia;
   /** The BYO node's RPC URL, never its token. Null for the browser node. */
   byoUrl: string | null;
+  /** A short name for the song (from the listener's idea), shown in "Your songs". */
+  title?: string;
 }
+const MAX_TITLE = 80;
+const cleanTitle = (t: unknown): string => (typeof t === "string" ? t.trim().slice(0, MAX_TITLE) : "");
+
 export interface StoredRequest extends SavedRequest {
   done: boolean;
   /** The song was unlocked once: the app starts on the "Your songs" list instead of opening it. */
@@ -49,6 +54,7 @@ export class RequestsDb {
       providerUrl: r.providerUrl, requestId: r.requestId, paymentHash: r.paymentHash,
       invoice: r.invoice, createdAt: r.createdAt, paidVia,
       byoUrl: paidVia === "byo" && typeof r.byoUrl === "string" ? r.byoUrl : null,
+      title: cleanTitle(r.title) || cleanTitle(existing?.title),
       done: existing?.done ?? false,
       unlocked: existing?.unlocked === true,
     };
@@ -62,7 +68,7 @@ export class RequestsDb {
     return all.filter((r) => !r.done)
       .map((r) => ({
         ...r, paidVia: r.paidVia === "byo" ? "byo" as const : "browser" as const, byoUrl: r.byoUrl ?? null,
-        unlocked: r.unlocked === true,
+        unlocked: r.unlocked === true, title: cleanTitle(r.title),
       }))
       .sort((a, b) => b.createdAt - a.createdAt);
   }

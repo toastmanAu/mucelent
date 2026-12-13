@@ -21,6 +21,19 @@ describe("RequestsDb", () => {
     db.close();
   });
 
+  it("keeps a short title for the song, and nothing longer than 80 characters", async () => {
+    const db = await RequestsDb.open(name);
+    await db.save({ ...entry("a", 1), title: "  A night drive  " });
+    await db.save({ ...entry("b", 2), title: "x".repeat(500) });
+    await db.save({ ...entry("c", 3), title: 42 as never });
+    const rows = await db.listOpen();
+    expect(rows.map((r) => r.title)).toEqual(["", "x".repeat(80), "A night drive"]);
+    // saving again without a title (a retry) keeps the one already stored
+    await db.save(entry("a", 1));
+    expect((await db.listOpen()).find((r) => r.requestId === "a")?.title).toBe("A night drive");
+    db.close();
+  });
+
   it("markDone removes from listOpen but keeps the record", async () => {
     const db = await RequestsDb.open(name);
     await db.save(entry("a", 1));
@@ -54,7 +67,7 @@ describe("RequestsDb", () => {
     await a.save(entry("a", 1));
     a.close();
     const b = await RequestsDb.open(name);
-    expect(await b.listOpen()).toEqual([{ ...entry("a", 1), done: false, unlocked: false }]);
+    expect(await b.listOpen()).toEqual([{ ...entry("a", 1), done: false, unlocked: false, title: "" }]);
     b.close();
   });
 
@@ -63,7 +76,7 @@ describe("RequestsDb", () => {
     await db.save({ ...entry("a", 1), paidVia: "byo", byoUrl: "http://127.0.0.1:8227", token: "biscuit", preimage: "0xdead", k: "0xbeef" } as never);
     const [e] = await db.listOpen();
     expect(Object.keys(e ?? {}).sort()).toEqual(
-      ["byoUrl", "createdAt", "done", "invoice", "paidVia", "paymentHash", "providerUrl", "requestId", "unlocked"]);
+      ["byoUrl", "createdAt", "done", "invoice", "paidVia", "paymentHash", "providerUrl", "requestId", "title", "unlocked"]);
     expect(e).toMatchObject({ paidVia: "byo", byoUrl: "http://127.0.0.1:8227" });
     expect(JSON.stringify(e)).not.toMatch(/biscuit|dead|beef/);
     db.close();

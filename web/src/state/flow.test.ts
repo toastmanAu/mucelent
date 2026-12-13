@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RequestView } from "../api/provider";
 import {
-  affordable, checkInvoice, draftProvider, formatEta, jobPhase, parseDirectory, startScreen, unavailable,
+  affordable, checkInvoice, draftProvider, formatEta, jobPhase, parseDirectory, songTitle, startScreen, unavailable,
   type ProviderEntry,
 } from "./flow";
 
@@ -67,9 +67,23 @@ describe("startScreen", () => {
     const several = startScreen([{ ...row("a"), unlocked: true }, row("b")]);
     expect(several.kind).toBe("resume");
   });
+  it("carries a stored title into the job", () => {
+    const s = startScreen([{ ...row("a"), title: "A night drive" }]);
+    expect(s.kind === "job" && s.job.title).toBe("A night drive");
+  });
   it("never carries the invoice or anything else into a job", () => {
     const s = startScreen([{ ...row("a"), preimage: "0xsecret" } as never]);
     expect(s.kind === "job" && Object.keys(s.job).sort()).toEqual(["byoUrl", "paidVia", "paymentHash", "providerUrl", "requestId"]);
+  });
+});
+
+describe("songTitle", () => {
+  it("is the idea's first line, on one line, cut at 60 characters", () => {
+    expect(songTitle("  A night   drive\nthrough the city ")).toBe("A night drive");
+    expect(songTitle("")).toBe("");
+    const long = songTitle("word ".repeat(40));
+    expect(long.length).toBeLessThanOrEqual(60);
+    expect(long.endsWith("…")).toBe(true);
   });
 });
 

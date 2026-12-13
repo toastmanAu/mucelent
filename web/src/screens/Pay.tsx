@@ -12,7 +12,7 @@ import {
   OpenLimitError, TooManyOpenError, UnsupportedKindError, type CreateRequestInput, type CreatedRequest,
 } from "../api/provider";
 import { InvoiceRejectedError, PaymentHashMismatchError, type ListenerNode } from "../fiber/ListenerNode";
-import { checkInvoice, type Job, type ProviderEntry } from "../state/flow";
+import { checkInvoice, songTitle, type Job, type ProviderEntry } from "../state/flow";
 import type { PaidVia, RequestsDb } from "../state/requests";
 import { providerPeer, openErrorMessage } from "./walletMachine";
 import { formatCkb, Spinner } from "./WalletParts";
@@ -122,6 +122,7 @@ export function Pay({ entry, node, paidVia, byoUrl, db, request, onPaid, onQueue
         await db.save({
           providerUrl: entry.url, requestId: created.id, paymentHash: created.paymentHash,
           invoice: created.invoiceAddress, createdAt: Date.now(), paidVia, byoUrl: paidVia === "byo" ? byoUrl : null,
+          title: songTitle(request.idea),
         });
         unsent.current = created.id;
       } catch {
@@ -142,7 +143,7 @@ export function Pay({ entry, node, paidVia, byoUrl, db, request, onPaid, onQueue
         // Anything else: the payment may be on its way. Watch it rather than offer a second payment.
       }
       unsent.current = null;
-      if (!signal?.aborted) onPaid({ providerUrl: entry.url, requestId: created.id, paymentHash: created.paymentHash, paidVia, byoUrl: paidVia === "byo" ? byoUrl : null });
+      if (!signal?.aborted) onPaid({ providerUrl: entry.url, requestId: created.id, paymentHash: created.paymentHash, paidVia, byoUrl: paidVia === "byo" ? byoUrl : null, ...(songTitle(request.idea) ? { title: songTitle(request.idea) } : {}) });
     } finally {
       paying.current = false;
     }

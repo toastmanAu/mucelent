@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ProviderClient, type RequestView } from "../api/provider";
 import type { Job, ProviderEntry } from "../state/flow";
+import { Hero } from "./Hero";
 
 export interface ResumeProps {
   jobs: Job[];
@@ -68,17 +69,24 @@ export function Resume({ jobs, entries, onOpen, onRemove, onNewSong }: ResumePro
     try { return new URL(url).host; } catch { return "A provider"; }
   };
   return (
+    <>
+    <Hero compact><button type="button" className="btn btn-primary" onClick={onNewSong}>Start a new song</button></Hero>
     <section className="card screen" aria-labelledby="resume-title">
-      <p className="eyebrow">Welcome back</p>
-      <h2 id="resume-title" className="title">Your songs</h2>
-      <p className="body">Songs you paid for in this browser. Open one to play it, check on it, or spend its credits on new versions.</p>
+      <div className="songs-head">
+        <h2 id="resume-title" className="title">Your songs</h2>
+        <p className="eyebrow">Welcome back</p>
+      </div>
+      <p className="help">Paid for in this browser. Open one to play it or spend its credits on new versions.</p>
       <ul className="resume-list">
         {jobs.map((j) => (
           <li key={j.requestId}>
             <button type="button" className="resume-item" onClick={() => onOpen(j)}>
-              <span className="name">{nameOf(j.providerUrl)}</span>
-              <span className="meta">{songStatus(statuses[j.requestId] ?? { kind: "loading" })}</span>
-              <span className="meta mono">{`Request ${j.requestId.slice(0, 8)}`}</span>
+              <span className="track-disc" aria-hidden="true" />
+              <span className="track-text">
+                <span className="name">{j.title || `Song by ${nameOf(j.providerUrl)}`}</span>
+                <span className="meta">{`${j.title ? `${nameOf(j.providerUrl)} · ` : ""}${songStatus(statuses[j.requestId] ?? { kind: "loading" })}`}</span>
+              </span>
+              <span className="track-go" aria-hidden="true">Open</span>
             </button>
             {!canRemove(statuses[j.requestId] ?? { kind: "loading" }) ? (
               statuses[j.requestId] === undefined ? null : (
@@ -93,12 +101,12 @@ export function Resume({ jobs, entries, onOpen, onRemove, onNewSong }: ResumePro
                 </div>
               </div>
             ) : (
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirming(j.requestId)}>Remove</button>
+              <button type="button" className="btn btn-ghost btn-sm track-remove" onClick={() => setConfirming(j.requestId)}>Remove</button>
             )}
           </li>
         ))}
       </ul>
-      <div className="actions"><button type="button" className="btn btn-ghost" onClick={onNewSong}>Start a new song</button></div>
     </section>
+    </>
   );
 }

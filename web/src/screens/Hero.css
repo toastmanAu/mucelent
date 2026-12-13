@@ -1,0 +1,77 @@
+/* Landing headline and the "Your songs" track rows. Tokens only (styles/tokens.css). */
+
+.hero {
+  position: relative; overflow: hidden; isolation: isolate; border-radius: var(--radius-surface);
+  padding: var(--space-6) var(--space-4) var(--space-4); display: flex; flex-direction: column; gap: var(--space-2);
+  background:
+    radial-gradient(110% 90% at 100% 0%, hsla(265, 85%, 60%, 0.38), transparent 62%),
+    radial-gradient(90% 80% at 0% 100%, hsla(322, 85%, 60%, 0.16), transparent 60%),
+    var(--color-surface);
+  box-shadow: var(--shadow-1);
+}
+.hero-compact { padding-top: var(--space-4); }
+.hero-eyebrow { color: var(--color-text-muted); }
+.hero-title {
+  margin: 0; font-size: clamp(2.25rem, 10vw, 3.5rem); line-height: 1.05; letter-spacing: -0.02em; font-weight: var(--weight-bold);
+}
+.hero-compact .hero-title { font-size: clamp(2rem, 8vw, 2.5rem); }
+.hero-accent {
+  background: linear-gradient(90deg, var(--color-accent-hover), var(--color-accent-warm));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.hero-sub { margin: 0; max-width: 46ch; font-size: var(--text-lg); line-height: 1.45; color: var(--color-text-muted); }
+.hero-actions { display: flex; flex-wrap: wrap; gap: var(--space-1-5); padding-top: var(--space-1); }
+.hero-actions .btn-primary { min-height: 48px; padding-left: var(--space-4); padding-right: var(--space-4); }
+
+/* A record turning slowly in the corner, behind the text. */
+.hero-record {
+  --record-black: hsl(265, 12%, 5%);
+  position: absolute; z-index: -1; right: -80px; top: -80px; width: 224px; height: 224px; border-radius: var(--radius-pill);
+  background:
+    radial-gradient(circle, var(--color-bg) 0 6px, var(--color-accent) 6px 38px, transparent 38px),
+    conic-gradient(var(--record-black) 0 40deg, hsl(265, 24%, 30%) 58deg, var(--record-black) 76deg 220deg, hsl(265, 24%, 30%) 238deg, var(--record-black) 256deg);
+  box-shadow:
+    inset 0 0 0 1px hsl(265, 12%, 26%),
+    inset 0 0 0 55px hsla(0, 0%, 100%, 0.02), inset 0 0 0 56px hsla(0, 0%, 100%, 0.07),
+    inset 0 0 0 71px hsla(0, 0%, 100%, 0.02), inset 0 0 0 72px hsla(0, 0%, 100%, 0.07),
+    inset 0 0 0 87px hsla(0, 0%, 100%, 0.02), inset 0 0 0 88px hsla(0, 0%, 100%, 0.07),
+    0 0 48px hsla(265, 85%, 60%, 0.35);
+  animation: spin 8s linear infinite;
+}
+
+.hero-steps { list-style: none; margin: var(--space-1) 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1); }
+.hero-steps li {
+  display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-1-5);
+  border-radius: var(--radius-control); background: hsla(265, 30%, 4%, 0.45);
+  font-size: var(--text-sm); font-weight: var(--weight-medium); line-height: var(--leading-tight);
+}
+.hero-step-n {
+  width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-pill);
+  background: var(--color-accent); color: var(--color-accent-text); font-size: var(--text-xs); font-weight: var(--weight-bold);
+}
+
+/* "Your songs": each row reads as a track. */
+.songs-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+.resume-list { gap: var(--space-1-5); }
+.resume-list .resume-item { background: var(--color-surface-raised); border-color: transparent; padding: var(--space-1-5); gap: var(--space-1-5); justify-content: flex-start; }
+.resume-list .resume-item:hover { border-color: var(--color-accent); }
+.track-disc {
+  flex: none; width: 40px; height: 40px; border-radius: var(--radius-pill);
+  background:
+    radial-gradient(circle, var(--color-bg) 0 2px, var(--color-accent) 2px 9px, transparent 9px),
+    conic-gradient(hsl(265, 12%, 5%) 0 40deg, hsl(265, 22%, 34%) 60deg, hsl(265, 12%, 5%) 80deg 220deg, hsl(265, 22%, 34%) 240deg, hsl(265, 12%, 5%) 260deg);
+}
+.track-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.track-text .name { font-size: var(--text-base); line-height: var(--leading-tight); }
+.track-go { flex: none; color: var(--color-accent-hover); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.track-remove { align-self: flex-end; }
+
+@media (prefers-reduced-motion: reduce) { .hero-record { animation: none; } }
+
+@media (max-width: 480px) {
+  .hero { padding: var(--space-6) var(--space-3) var(--space-3); }
+  .hero-compact { padding-top: var(--space-4); }
+  .hero-sub { font-size: var(--text-base); line-height: var(--leading-body); }
+  .hero-steps li { padding: var(--space-1); }
+  .hero-actions .btn { flex: 1 1 100%; }
+}

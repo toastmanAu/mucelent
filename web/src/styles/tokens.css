@@ -46,6 +46,7 @@
   --color-accent: hsl(265, 85%, 66%);
   --color-accent-hover: hsl(265, 85%, 72%);
   --color-accent-text: hsl(265, 40%, 8%);
+  --color-accent-warm: hsl(322, 88%, 72%); /* headline gradient only, never a second action colour */
   --color-focus: hsl(265, 95%, 78%);
 
   /* semantic */

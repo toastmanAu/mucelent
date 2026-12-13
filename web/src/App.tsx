@@ -7,6 +7,7 @@ import { type Kind } from "./api/provider";
 import type { ListenerNode } from "./fiber/ListenerNode";
 import { RpcNode } from "./fiber/RpcNode";
 import { Draft, type DraftText } from "./screens/Draft";
+import { Hero } from "./screens/Hero";
 import { Idea } from "./screens/Idea";
 import { JobGate, type CreateRpcNode } from "./screens/JobGate";
 import { Pay } from "./screens/Pay";
@@ -122,12 +123,15 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb, createRpcNode }: 
     switch (screen.kind) {
       case "idea":
         return (
+          <>
+          <Hero />
           <Idea
             idea={idea} kind={kind} preset={preset} directory={directory} drafter={drafter}
             allLimited={drafter === null && draftProvider(entries, kind) !== null}
             onIdea={setIdea} onKind={setKind} onPreset={setPreset} onLimit={limitDrafts}
             onDrafted={(d, by) => { setDraft(d); setDraftBy(by); setScreen({ kind: "draft" }); }}
           />
+          </>
         );
       case "draft":
         if (!draft || !draftBy) return null;
