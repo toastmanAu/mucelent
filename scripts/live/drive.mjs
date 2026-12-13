@@ -3,6 +3,7 @@
 //   node scripts/live/drive.mjs full   idea -> draft -> provider -> wallet/top-up -> channel -> pay -> unlock -> one iteration
 //   node scripts/live/drive.mjs drill  pay a second request, stop mucelent-broker mid-render, expect the refund copy,
 //                                      start the broker again, then one more request must unlock
+//   node scripts/live/drive.mjs marathon  ROUNDS (default 3) songs in one tab, each with covers and one cover unlock; logs memory
 //   node scripts/live/drive.mjs cover  full song purchase, then Create cover art -> four previews -> unlock one (2 CKB)
 //                                      -> reload (it unlocks again without paying) -> unlock a second one
 // Env: SITE_URL (default http://127.0.0.1:8480), PROFILE, OUT (screenshots + console log), PROVIDER (button name),
@@ -161,6 +162,40 @@ async function afterReload() {
   await unlockCover(3);
 }
 
+// What the tab is holding: JS heap, plus everything (wasm memory included) where the page can measure it.
+async function memory(label) {
+  const m = await page.evaluate(async () => {
+    const mb = (n) => Math.round(n / 1048576);
+    let total = null;
+    try { if (crossOriginIsolated && performance.measureUserAgentSpecificMemory) total = mb((await performance.measureUserAgentSpecificMemory()).bytes); } catch { /* not available */ }
+    return { heapMb: performance.memory ? mb(performance.memory.usedJSHeapSize) : null, totalMb: total,
+      audio: document.querySelectorAll("audio").length, imgs: document.querySelectorAll("img").length };
+  }).catch((e) => ({ error: e.message }));
+  log(`memory ${label}: ${JSON.stringify(m)}`);
+}
+
+// Several songs in ONE tab, the way a phone session goes: song, covers, one cover unlock, "Start a new song".
+async function marathon(rounds) {
+  const ideas = ["a lighthouse keeper watching the aurora over a cold sea", "a train driver humming on the last run before dawn",
+    "a baker counting stars through the flour dust", "a diver who finds a piano on the sea floor"];
+  for (let i = 0; i < rounds; i++) {
+    log(`=== round ${i + 1} of ${rounds}`);
+    await memory(`round ${i + 1} start`);
+    await ideaToProvider(ideas[i % ideas.length]);
+    await memory(`round ${i + 1} drafted`);
+    await walletToPay();
+    await payAndRender();
+    await memory(`round ${i + 1} unlocked`);
+    const create = page.getByRole("button", { name: "Create cover art" });
+    await until("cover card", () => visible(create), 60_000);
+    await create.click();
+    await until("four previews", async () => (await page.getByRole("button", { name: /^Cover option \d$/ }).count()) === 4, 15 * 60_000);
+    await unlockCover(1);
+    await memory(`round ${i + 1} cover unlocked`);
+    if (i + 1 < rounds) await page.getByRole("button", { name: "Start a new song" }).first().click();
+  }
+}
+
 const systemctl = (verb, unit) => {
   log(`systemctl --user ${verb} ${unit}`);
   execFileSync("systemctl", ["--user", verb, unit], { stdio: "inherit" });
@@ -180,6 +215,8 @@ try {
     await snap("pay");
     await payAndRender();
     await covers();
+  } else if (mode === "marathon") {
+    await marathon(Number(process.env.ROUNDS ?? 3));
   } else if (mode === "cover-resume") {
     await afterReload();
   } else if (mode === "drill") {
