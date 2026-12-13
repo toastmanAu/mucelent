@@ -47,13 +47,14 @@ GENRE_LINE = """
 genre: genre and sub-genre in two to four words, under 60 characters (for example "lo-fi hip hop")."""
 
 BRIEF_FIELDS = GENRE_LINE + """
-mood: two or three mood words, under 50 characters.
+mood: two or three mood words, under 40 characters.
 instruments: three to five instruments or sound sources, lead first, each with a word for its \
 character, under 110 characters (for example "dusty felt piano, soft boom-bap drums, round bass").
 tempo_bpm: the tempo as a whole number of beats per minute.
-structure: how the piece develops over about one minute, as one short line of three or four stages, \
-under 120 characters (for example "solo piano intro, drums and bass enter, full groove, gentle fade").
-sound: the production character in a few words, under 70 characters (for example "warm tape saturation, wide stereo").
+arrangement: how the piece moves from start to finish, as one plain phrase shaped "starts with ..., \
+builds as ..., ends with ...", under 150 characters (for example "starts with solo piano, builds as \
+drums and bass join, ends with a fade out").
+sound: the production character in a few words, under 60 characters (for example "warm tape saturation, wide stereo").
 
 Anything the listener states outright, such as instruments, a tempo, a genre or how the piece should \
 build, is kept exactly; you fill in only what they left out. When the note is a scene or a feeling, \
@@ -80,12 +81,14 @@ LYRICS_ONLY_SCHEMA = {
 # composes the music model's prompt from it. Field: (label, length cap, required).
 BRIEF_PARTS = {
     "genre": ("Genre", 60, True),
-    "mood": ("Mood", 50, False),
+    "mood": ("Mood", 40, False),
     "instruments": ("Instruments", 110, True),
-    "structure": ("Structure", 120, True),
-    "sound": ("Sound", 70, False),
+    # Worded "starts with ..., builds as ..., ends with ...": measured on Stable Audio 3, that phrasing
+    # shaped the intro and the ending, where a list of stages changed nothing.
+    "arrangement": ("Arrangement", 150, True),
+    "sound": ("Sound", 60, False),
 }
-BRIEF_ORDER = ("genre", "mood", "instruments", "tempo_bpm", "structure", "sound")
+BRIEF_ORDER = ("genre", "mood", "instruments", "tempo_bpm", "arrangement", "sound")
 BRIEF_DROP_ORDER = ("sound", "mood")  # left out first when a long preset fills the prompt
 BPM_MIN, BPM_MAX = 40, 220
 BRIEF_MAX = 500  # the provider's cap on a request's style
@@ -202,7 +205,13 @@ def compose_brief(data: dict, preset: str | None = None) -> str:
         out = " | ".join(parts[n] for n in BRIEF_ORDER if n in parts)
         if len(out) <= BRIEF_MAX:
             return out
-    raise _BadOutput
+    # Only a near-maximal preset gets here: the arrangement gives up the last few characters.
+    label, cap, _ = BRIEF_PARTS["arrangement"]
+    text = _clean_part(parts["arrangement"][len(label) + 2:], cap - (len(out) - BRIEF_MAX))
+    if not text:
+        raise _BadOutput
+    parts["arrangement"] = f"{label}: {text}"
+    return " | ".join(parts[n] for n in BRIEF_ORDER if n in parts)
 
 
 def _wrap(tag: str, text: str) -> str:

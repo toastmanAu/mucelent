@@ -2,6 +2,7 @@
 // player with a download, and the iterations panel. Lyrics/style/kind come from the provider and
 // are rendered as text only. Every src here is a blob: URL made by Job.tsx (CoverCard makes its own).
 
+import { FiberTrail } from "./FiberTrail";
 import { useState } from "react";
 import type { ProviderClient, RequestView } from "../api/provider";
 import type { ListenerNode } from "../fiber/ListenerNode";
@@ -26,6 +27,8 @@ export interface SongProps {
   onNewSong: () => void;
   /** What the cover card needs besides the view's `covers`; null while the provider's info is unknown. */
   cover: CoverContext | null;
+  /** The hold invoice's payment hash, shown in the Fiber trail. */
+  paymentHash: string;
 }
 
 export interface CoverContext {
@@ -55,6 +58,7 @@ export function Song(p: SongProps) {
             <a className="btn btn-primary" href={p.fullSrc} download={`mucelent-${kind}.ogg`}>Download</a>
             <button type="button" className="btn btn-ghost" onClick={p.onNewSong}>Start a new song</button>
           </div>
+          <FiberTrail stage="settled" paymentHash={p.paymentHash} name={p.name} />
         </div>
       ) : (
         <div className="card">
@@ -65,6 +69,7 @@ export function Song(p: SongProps) {
             : <p className="body status"><Spinner />Loading the preview…</p>}
           <p className="body status locked"><Spinner />{p.unlocked ? "Decrypting the full song…" : `Unlocking when ${p.name} releases the key…`}</p>
           {p.unlockError && <p className="error-text" role="alert">{p.unlockError}</p>}
+          <FiberTrail stage={p.unlocked ? "settled" : "delivered"} paymentHash={p.paymentHash} name={p.name} />
         </div>
       )}
       {p.unlocked && p.fullSrc && p.view?.covers && p.cover && <CoverCard {...p.cover} covers={p.view.covers} />}

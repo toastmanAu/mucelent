@@ -71,10 +71,13 @@
 
 /* A record seen from above: label, then a sheen that makes the turning visible. */
 .spinner {
-  width: 18px; height: 18px; flex: none; border-radius: var(--radius-pill);
+  width: 24px; height: 24px; flex: none; border-radius: var(--radius-pill);
+  /* label, then a groove ring, then the body with two wide sheens; the rim keeps the disc's edge visible */
   background:
-    radial-gradient(circle, var(--color-bg) 0 1.5px, var(--color-accent) 1.5px 4px, transparent 4px),
-    conic-gradient(var(--record-black) 0 40deg, var(--record-sheen) 60deg, var(--record-black) 80deg 220deg, var(--record-sheen) 240deg, var(--record-black) 260deg);
+    radial-gradient(circle, var(--color-bg) 0 1.5px, var(--color-accent) 1.5px 5px, transparent 5px),
+    radial-gradient(circle, transparent 0 8px, hsla(265, 30%, 70%, 0.28) 8px 9px, transparent 9px),
+    conic-gradient(var(--record-black) 0 25deg, var(--record-sheen) 60deg, var(--record-black) 95deg 205deg, var(--record-sheen) 240deg, var(--record-black) 275deg);
+  box-shadow: 0 0 0 1.5px hsl(265, 18%, 34%);
   animation: spin 1.8s linear infinite;
 }
 .spinner, .record-loader { --record-black: hsl(265, 12%, 5%); --record-sheen: hsl(265, 22%, 46%); }
@@ -114,3 +117,6 @@
   .byo-form { padding: var(--space-2); }
   .actions .btn-primary { flex: 1 1 100%; }
 }
+
+.boot { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); padding: var(--space-8) 0; text-align: center; }
+.boot .lead { margin: 0; color: var(--color-text-muted); }

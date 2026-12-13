@@ -218,13 +218,13 @@ export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POL
     return (
       <Song
         name={name} view={view} unlocked={phase === "unlocked"} previewSrc={previewSrc} fullSrc={fullSrc}
-        unlockError={unlockError} costs={costs} exhausted={exhausted} busy={busy} iterError={iterError}
+        unlockError={unlockError} paymentHash={job.paymentHash} costs={costs} exhausted={exhausted} busy={busy} iterError={iterError}
         iterSrc={iterSrc} onIterate={(a, i) => void iterate(a, i)} onNewSong={onNewSong}
         cover={coverEntry ? { provider: client, node, entry: coverEntry, requestId: job.requestId, onChanged: refreshView } : null}
       />
     );
   }
-  return <Progress name={name} phase={phase} view={view} viewLost={viewLost} onNewSong={onNewSong} onDismiss={() => { void db?.markDone(job.requestId); onNewSong(); }} />;
+  return <Progress name={name} phase={phase} view={view} viewLost={viewLost} paymentHash={job.paymentHash} onNewSong={onNewSong} onDismiss={() => { void db?.markDone(job.requestId); onNewSong(); }} />;
 }
 
 function hostOf(url: string): string {

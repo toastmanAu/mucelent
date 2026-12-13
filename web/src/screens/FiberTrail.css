@@ -1,0 +1,59 @@
+/* The Fiber payment trail: present on every paid screen, quieter than the screen's own content. */
+.fiber-trail {
+  display: flex; flex-direction: column; gap: var(--space-1-5);
+  padding: var(--space-2); border-radius: var(--radius-control);
+  background: hsla(265, 85%, 66%, 0.07); border-left: 4px solid var(--color-accent);
+}
+.fiber-head { display: flex; align-items: center; gap: var(--space-1); flex-wrap: wrap; }
+/* Two nodes joined by a channel. */
+.fiber-mark {
+  width: 24px; height: 8px; flex: none;
+  background:
+    radial-gradient(circle at 4px 4px, var(--color-accent) 0 4px, transparent 4.5px),
+    radial-gradient(circle at 20px 4px, var(--color-accent) 0 4px, transparent 4.5px),
+    linear-gradient(var(--color-accent), var(--color-accent)) center / 16px 2px no-repeat;
+}
+.fiber-name {
+  font-size: var(--text-xs); font-weight: var(--weight-bold); letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--color-accent-hover);
+}
+.fiber-hash { margin-left: auto; display: inline-flex; align-items: baseline; gap: var(--space-1); font-size: var(--text-xs); color: var(--color-text-subtle); }
+.fiber-hash code { font-family: var(--font-mono); color: var(--color-text-muted); }
+
+.fiber-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); }
+.fiber-steps li {
+  position: relative; padding-top: var(--space-3); text-align: center;
+  font-size: var(--text-sm); font-weight: var(--weight-medium); line-height: var(--leading-tight); color: var(--color-text-subtle);
+}
+/* the dot */
+.fiber-steps li::before {
+  content: ""; position: absolute; top: 2px; left: 50%; width: 12px; height: 12px; margin-left: -6px; box-sizing: border-box;
+  border-radius: var(--radius-pill); border: 2px solid var(--color-border); background: var(--color-surface); z-index: 1;
+}
+/* the line to the previous dot */
+.fiber-steps li + li::after {
+  content: ""; position: absolute; top: 7px; right: 50%; width: 100%; height: 2px; background: var(--color-border);
+}
+.fiber-steps li[data-state="done"], .fiber-steps li[data-state="active"] { color: var(--color-text); }
+.fiber-steps li[data-state="done"]::before { background: var(--color-accent); border-color: var(--color-accent); }
+.fiber-steps li[data-state="done"] + li::after,
+.fiber-steps li + li[data-state="done"]::after { background: var(--color-accent); }
+.fiber-steps li[data-state="active"]::before {
+  border-color: var(--color-accent); background: var(--color-surface);
+  animation: fiber-pulse 1.6s ease-out infinite;
+}
+.fiber-steps li[data-state="returned"] { color: var(--color-text-muted); }
+.fiber-steps li[data-state="returned"]::before { border-color: var(--color-warning); }
+.fiber-steps li:last-child[data-state="done"]::before { background: var(--color-success); border-color: var(--color-success); }
+.fiber-steps li:last-child[data-state="done"] { color: var(--color-success); }
+.fiber-caption { margin: 0; font-size: var(--text-sm); line-height: var(--leading-small); color: var(--color-text-muted); }
+
+@keyframes fiber-pulse {
+  from { box-shadow: 0 0 0 0 hsla(265, 85%, 66%, 0.6); }
+  to { box-shadow: 0 0 0 8px hsla(265, 85%, 66%, 0); }
+}
+@media (prefers-reduced-motion: reduce) { .fiber-steps li[data-state="active"]::before { animation: none; background: var(--color-accent-hover); } }
+@media (max-width: 480px) {
+  .fiber-trail { padding: var(--space-1-5); }
+  .fiber-hash-label { display: none; }
+}

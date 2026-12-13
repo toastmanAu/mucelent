@@ -2,6 +2,7 @@
 // Which screen comes next, and every money or resume rule, is pure logic in state/flow.ts;
 // this file holds the flow's data and wires the screens together.
 
+import { RecordLoader } from "./screens/WalletParts";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type Kind } from "./api/provider";
 import type { ListenerNode } from "./fiber/ListenerNode";
@@ -119,7 +120,7 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb, createRpcNode }: 
   }, []);
 
   const view = () => {
-    if (screen === null) return <p className="lead">Loading…</p>;
+    if (screen === null) return <div className="boot" role="status"><RecordLoader /><p className="lead">Loading Mucelent…</p></div>;
     switch (screen.kind) {
       case "idea":
         return (

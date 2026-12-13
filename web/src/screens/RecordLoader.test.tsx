@@ -7,7 +7,7 @@ afterEach(cleanup);
 
 const noop = () => {};
 const progress = (phase: "rendering" | "awaiting_payment" | "refunded") =>
-  render(<Progress name="Night Owl Studio" phase={phase} view={null} viewLost={false} onNewSong={noop} onDismiss={noop} />);
+  render(<Progress name="Night Owl Studio" phase={phase} view={null} viewLost={false} paymentHash="0xab" onNewSong={noop} onDismiss={noop} />);
 
 describe("the spinning record", () => {
   it("is decoration only: hidden from screen readers", () => {

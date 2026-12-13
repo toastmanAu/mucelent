@@ -2,6 +2,7 @@
 
 import type { RequestView } from "../api/provider";
 import { formatEta, type Phase } from "../state/flow";
+import { FiberTrail, fiberStage } from "./FiberTrail";
 import { RecordLoader, Spinner } from "./WalletParts";
 
 export interface ProgressProps {
@@ -9,17 +10,22 @@ export interface ProgressProps {
   phase: Phase;
   view: RequestView | null;
   viewLost: boolean;
+  /** The hold invoice's payment hash, shown in the Fiber trail. */
+  paymentHash: string;
   onNewSong: () => void;
   onDismiss: () => void;
 }
 
-export function Progress({ name, phase, view, viewLost, onNewSong, onDismiss }: ProgressProps) {
+export function Progress({ name, phase, view, viewLost, paymentHash, onNewSong, onDismiss }: ProgressProps) {
+  const stage = fiberStage(phase);
+  const trail = stage && <FiberTrail stage={stage} paymentHash={paymentHash} name={name} />;
   if (phase === "refunded") {
     return (
       <section className="card screen" aria-labelledby="progress-title">
         <p className="eyebrow">Your song · <span className="eyebrow-name">{name}</span></p>
         <h2 id="progress-title" className="title">Render failed — your payment was returned</h2>
         <p className="body">{name} couldn't finish the render, so it released the held payment back to your channel. Nothing was charged.</p>
+        {trail}
         <div className="actions"><button type="button" className="btn btn-primary" onClick={onNewSong}>Start a new song</button></div>
       </section>
     );
@@ -68,7 +74,8 @@ export function Progress({ name, phase, view, viewLost, onNewSong, onDismiss }: 
           <span className="stat-value">{eta ?? "—"}</span>
         </div>
       </div>
-      <p className="help">Your payment is held, not spent. You can close this page: Mucelent picks this song up again when you come back.</p>
+      {trail}
+      <p className="help">You can close this page: Mucelent picks this song up again when you come back.</p>
       {viewLost && <p className="body warn">{name} no longer knows this request. Your node is still watching the payment.</p>}
       <div className="actions"><button type="button" className="btn btn-ghost" onClick={onNewSong}>Start another song</button></div>
     </section>

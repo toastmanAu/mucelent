@@ -15,6 +15,7 @@ import { InvoiceRejectedError, PaymentHashMismatchError, type ListenerNode } fro
 import { checkInvoice, songTitle, type Job, type ProviderEntry } from "../state/flow";
 import type { PaidVia, RequestsDb } from "../state/requests";
 import { providerPeer, openErrorMessage } from "./walletMachine";
+import { FiberTrail } from "./FiberTrail";
 import { formatCkb, Spinner } from "./WalletParts";
 
 export interface PayProps {
@@ -178,7 +179,7 @@ export function Pay({ entry, node, paidVia, byoUrl, db, request, onPaid, onQueue
           </div>
         </>
       )}
-      {amountText && (
+      {amountText && (state.kind === "ready" || state.kind === "paying") && (
         <>
           <div className="amount-block">
             <span className="label">Amount, as read by your own node</span>
@@ -188,6 +189,7 @@ export function Pay({ entry, node, paidVia, byoUrl, db, request, onPaid, onQueue
             <p className="held-title">Your payment is held until your song is ready</p>
             <p className="help">If the render fails, the payment returns to your channel. The key to your song is released only when {name} takes the payment.</p>
           </div>
+          <FiberTrail stage={state.kind === "paying" ? "sending" : "invoice"} paymentHash={state.created.paymentHash} name={name} />
           {state.kind === "paying"
             ? <p className="body status"><Spinner />{state.step}…</p>
             : (
