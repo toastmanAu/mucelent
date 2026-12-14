@@ -19,6 +19,7 @@ images first, and pay 2 CKB to unlock the one you want.
    to the model ("Surprise me") or pick one of 80 style presets in 12 genre groups, and then only
    describe the subject. For an instrumental the question changes to how the track should sound:
    name instruments, a tempo, a mood or how it should build, and leave out whatever you like.
+   You also pick its length, from 30 seconds to 5 minutes.
 2. **Draft.** A local text model (`qwen4:35b-a3b`, on Ollama) writes lyrics and a style. With a
    preset chosen it writes the lyrics only, and the preset's tags are the style. An instrumental
    has no words to write, so the model fills a track brief instead (genre, mood, instruments,
