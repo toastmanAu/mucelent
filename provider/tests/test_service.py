@@ -145,8 +145,8 @@ class Env:
         assert r.status_code == 200, r.text
         return r.json()
 
-    async def settled_request(self):
-        req = await self.create()
+    async def settled_request(self, **over):
+        req = await self.create(**over)
         self.rpc.invoices[req["payment_hash"]] = "Received"
         await self.svc.tick()
         assert self.store.get(req["id"]).state == "settled"
@@ -1039,3 +1039,62 @@ def test_the_ceiling_outlasts_any_held_payment():
 ])
 def test_rewrite_style_follows_the_broker_rule(style, sent):
     assert service.rewrite_style(style) == sent
+
+
+# ---- instrumental length ----
+
+async def test_instrumental_request_renders_at_the_chosen_length(env):
+    created = await env.create(kind="instrumental", lyrics="", seconds=180)
+    r = env.store.get(created["id"])
+    assert r.seconds == 180
+    assert service._render_job(r.kind, r.lyrics, r.style, r.seconds) == (
+        "instrumental", {"style": r.style, "seconds": 180})
+
+
+async def test_instrumental_request_without_a_length_renders_the_default(env):
+    created = await env.create(kind="instrumental", lyrics="")
+    r = env.store.get(created["id"])
+    assert r.seconds is None
+    assert service._render_job(r.kind, r.lyrics, r.style, r.seconds)[1]["seconds"] == service.INSTRUMENTAL_SECONDS
+
+
+@pytest.mark.parametrize("seconds", [29, 301, 0, -1, "60", 60.5, True])
+async def test_bad_length_is_refused(env, seconds):
+    body = {"idea": "x", "kind": "instrumental", "style": "ambient", "seconds": seconds}
+    assert (await env.client.post("/requests", json=body)).status_code == 422
+    assert (await env.client.post("/drafts", json={"idea": "x", "kind": "instrumental", "seconds": seconds})).status_code == 422
+    assert env.broker.submitted == []
+
+
+async def test_a_song_takes_no_length(env):
+    body = {"idea": "x", "kind": "song", "lyrics": "[verse]\na\n[chorus]\nb", "style": "pop", "seconds": 120}
+    assert (await env.client.post("/requests", json=body)).status_code == 422
+    assert (await env.client.post("/drafts", json={"idea": "x", "kind": "song", "seconds": 120})).status_code == 422
+
+
+async def test_instrumental_draft_passes_the_length_to_the_model(env):
+    r = await env.client.post("/drafts", json={"idea": "rain", "kind": "instrumental", "seconds": 180})
+    assert r.status_code == 200, r.text
+    assert env.broker.submitted[0] == ("lyrics", {"idea": "rain", "kind": "instrumental", "seconds": 180})
+
+
+async def test_a_new_instrumental_version_keeps_the_requests_length(env):
+    req = await env.settled_request(kind="instrumental", lyrics="", seconds=120)
+    r = await env.client.post(f"/requests/{req['id']}/iterations", json={"action": "instrumental"})
+    assert r.status_code == 200, r.text
+    assert env.broker.submitted[-1][0] == "instrumental" and env.broker.submitted[-1][1]["seconds"] == 120
+
+
+def test_store_adds_the_length_column_to_an_older_database(tmp_path):
+    import sqlite3
+    from mucelent_provider.store import Store
+    path = tmp_path / "old.db"
+    Store(path).close()
+    db = sqlite3.connect(path)
+    db.execute("ALTER TABLE requests DROP COLUMN seconds")
+    db.execute("INSERT INTO requests (id, idea, kind, lyrics, style, state, credits_left, created_at, updated_at)"
+               " VALUES ('a', 'i', 'instrumental', '', 's', 'invoiced', 10, 0, 0)")
+    db.commit(); db.close()
+    store = Store(path)
+    assert store.get("a").seconds is None
+    assert store.create("i", "instrumental", "", "s", 90).seconds == 90

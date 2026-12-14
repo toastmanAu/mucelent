@@ -472,3 +472,27 @@ def test_instrumental_prompt_states_the_length_limits():
     for cap in (60, 40, 110, 150, 60):
         assert f"{cap} characters" in text.SYSTEM_INSTRUMENTAL
 
+
+
+@respx.mock
+@pytest.mark.parametrize("seconds,phrase", [(30, "30 seconds"), (60, "1 minute"), (180, "3 minutes"), (90, "90 seconds")])
+def test_instrumental_tells_the_model_how_long_the_piece_is(tmp_path, seconds, phrase):
+    route = respx.post(f"{URL}/api/chat").mock(return_value=brief())
+    run({"idea": "x", "kind": "instrumental", "seconds": seconds}, tmp_path)
+    assert f"The piece is about {phrase} long." in _sent(route)["messages"][1]["content"]
+
+
+@respx.mock
+def test_instrumental_without_a_length_says_nothing_about_it(tmp_path):
+    route = respx.post(f"{URL}/api/chat").mock(return_value=brief())
+    run({"idea": "x", "kind": "instrumental"}, tmp_path)
+    assert "The piece is about" not in _sent(route)["messages"][1]["content"]
+
+
+@respx.mock
+@pytest.mark.parametrize("seconds", [29, 301, "60", True])
+def test_instrumental_bad_length_raises_before_the_model_call(tmp_path, seconds):
+    route = respx.post(f"{URL}/api/chat").mock(return_value=brief())
+    with pytest.raises(BackendError):
+        run({"idea": "x", "kind": "instrumental", "seconds": seconds}, tmp_path)
+    assert route.call_count == 0

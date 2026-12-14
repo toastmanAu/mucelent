@@ -73,7 +73,8 @@ export interface ProviderInfo {
   coverPriceShannons: bigint;
 }
 export interface Draft { lyrics: string; style: string }
-export interface CreateRequestInput { idea: string; kind: Kind; lyrics: string; style: string }
+/** `seconds`: the length of an instrumental; a song takes none. */
+export interface CreateRequestInput { idea: string; kind: Kind; lyrics: string; style: string; seconds?: number }
 export interface CreatedRequest {
   id: string;
   invoiceAddress: string;
@@ -301,9 +302,10 @@ export class ProviderClient {
   }
 
   /** `style`: a chosen style preset's tags; the provider then asks the model for the words only. */
-  async draft(idea: string, kind: Kind, session: string, signal?: AbortSignal, style?: string): Promise<Draft> {
+  async draft(idea: string, kind: Kind, session: string, signal?: AbortSignal, style?: string, seconds?: number): Promise<Draft> {
     const body: Obj = { idea, kind, session };
     if (style) body.style = style;
+    if (kind === "instrumental" && seconds !== undefined) body.seconds = seconds; // the arrangement is written to fit
     const o = obj(await this.json("POST", "/drafts", body, signal, DRAFT_TIMEOUT_MS), "draft");
     return { lyrics: str(o, "lyrics"), style: str(o, "style") };
   }

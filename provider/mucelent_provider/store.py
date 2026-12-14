@@ -52,6 +52,7 @@ class Request:
     credits_left: int
     created_at: float
     updated_at: float
+    seconds: int | None = None  # the length an instrumental was asked for (None: the default)
 
 
 @dataclass(frozen=True)
@@ -80,7 +81,7 @@ CREATE TABLE IF NOT EXISTS requests (
   id TEXT PRIMARY KEY, idea TEXT NOT NULL, kind TEXT NOT NULL,
   lyrics TEXT NOT NULL, style TEXT NOT NULL, state TEXT NOT NULL,
   payment_hash TEXT, k BLOB, credits_left INTEGER NOT NULL,
-  created_at REAL NOT NULL, updated_at REAL NOT NULL);
+  created_at REAL NOT NULL, updated_at REAL NOT NULL, seconds INTEGER);
 CREATE TABLE IF NOT EXISTS artifacts (
   request_id TEXT NOT NULL REFERENCES requests(id), iteration INTEGER NOT NULL,
   preview_path TEXT NOT NULL, blob_path TEXT, plain_path TEXT,
@@ -90,7 +91,7 @@ CREATE TABLE IF NOT EXISTS iterations (
   kind TEXT NOT NULL, lyrics TEXT NOT NULL, style TEXT NOT NULL,
   PRIMARY KEY (request_id, n));
 """
-_COLS = "id, idea, kind, lyrics, style, state, payment_hash, credits_left, created_at, updated_at"
+_COLS = "id, idea, kind, lyrics, style, state, payment_hash, credits_left, created_at, updated_at, seconds"
 
 
 class Store:
@@ -106,19 +107,23 @@ class Store:
         if "failed" not in cols:  # databases from before M-12
             self._db.execute("ALTER TABLE iterations ADD COLUMN failed INTEGER NOT NULL DEFAULT 0")
 
+        cols = {r[1] for r in self._db.execute("PRAGMA table_info(requests)")}
+        if "seconds" not in cols:  # databases from before instrumentals had a length
+            self._db.execute("ALTER TABLE requests ADD COLUMN seconds INTEGER")
+
     def __repr__(self) -> str:
         return "Store()"
 
     def close(self) -> None:
         self._db.close()
 
-    def create(self, idea: str, kind: str, lyrics: str, style: str) -> Request:
+    def create(self, idea: str, kind: str, lyrics: str, style: str, seconds: int | None = None) -> Request:
         rid, now = uuid.uuid4().hex, time.time()
         with self._lock:
             self._db.execute(
                 "INSERT INTO requests (id, idea, kind, lyrics, style, state, credits_left,"
-                " created_at, updated_at) VALUES (?,?,?,?,?,'invoiced',?,?,?)",
-                (rid, idea, kind, lyrics, style, self._allowance, now, now),
+                " created_at, updated_at, seconds) VALUES (?,?,?,?,?,'invoiced',?,?,?,?)",
+                (rid, idea, kind, lyrics, style, self._allowance, now, now, seconds),
             )
         return self.get(rid)
 

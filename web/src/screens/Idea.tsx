@@ -1,5 +1,6 @@
 // Step 1: the listener types an idea and picks song or instrumental. One action: write the draft.
 
+import { DEFAULT_INSTRUMENTAL_SECONDS, INSTRUMENTAL_LENGTHS, lengthLabel } from "../state/flow";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { DraftFailedError, DraftLimitError, getSessionId, ProviderBusyError, ProviderClient, ProviderError, ProviderHttpError, type Kind } from "../api/provider";
 import type { Directory } from "../App";
@@ -13,6 +14,8 @@ export interface IdeaProps {
   kind: Kind;
   /** Chosen style preset id; "" = Surprise me (the model picks the style). */
   preset?: string;
+  /** The instrumental's length in seconds; a song ignores it. */
+  seconds?: number;
   directory: Directory;
   /** First online provider that supports `kind` and still has drafts this session; null if none. */
   drafter: ProviderEntry | null;
@@ -21,6 +24,7 @@ export interface IdeaProps {
   onIdea: (v: string) => void;
   onKind: (k: Kind) => void;
   onPreset?: (id: string) => void;
+  onSeconds?: (seconds: number) => void;
   onDrafted: (d: DraftText, by: ProviderEntry) => void;
   /** The provider answered draft_limit: skip it for the rest of the session. */
   onLimit: (providerUrl: string) => void;
@@ -75,7 +79,7 @@ const IDEA_COPY: Record<Kind, { title: string; label: string; placeholder: strin
   },
 };
 
-export function Idea({ idea, kind, preset = "", directory, drafter, allLimited, onIdea, onKind, onPreset, onDrafted, onLimit }: IdeaProps) {
+export function Idea({ idea, kind, preset = "", seconds = DEFAULT_INSTRUMENTAL_SECONDS, directory, drafter, allLimited, onIdea, onKind, onPreset, onSeconds, onDrafted, onLimit }: IdeaProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inflight = useRef<AbortController | null>(null);
@@ -90,7 +94,7 @@ export function Idea({ idea, kind, preset = "", directory, drafter, allLimited, 
     const ac = new AbortController();
     inflight.current = ac;
     try {
-      const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId(), ac.signal, presetStyle(preset, kind));
+      const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId(), ac.signal, presetStyle(preset, kind), seconds);
       if (ac.signal.aborted) return;
       onDrafted({ lyrics: d.lyrics, style: d.style }, drafter);
     } catch (e) {
@@ -145,6 +149,14 @@ export function Idea({ idea, kind, preset = "", directory, drafter, allLimited, 
           </label>
         ))}
       </fieldset>
+      {kind === "instrumental" && (
+        <div className="field">
+          <label htmlFor="length">Length</label>
+          <select id="length" className="select" value={seconds} onChange={(e) => onSeconds?.(Number(e.target.value))}>
+            {INSTRUMENTAL_LENGTHS.map((s) => <option key={s} value={s}>{lengthLabel(s)}</option>)}
+          </select>
+        </div>
+      )}
       {directory.status === "loading" && <p className="help">Looking for providers…</p>}
       {none && (
         <div className="empty" role="status">

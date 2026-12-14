@@ -158,3 +158,12 @@ export function formatEta(seconds: number | null): string | null {
   const min = Math.round(seconds / 60);
   return `about ${min} min`;
 }
+
+/** Lengths offered for an instrumental, in seconds (the provider accepts 30 to 300). */
+export const INSTRUMENTAL_LENGTHS = [30, 60, 120, 180, 300] as const;
+export const DEFAULT_INSTRUMENTAL_SECONDS = 60;
+
+export function lengthLabel(seconds: number): string {
+  if (seconds % 60 !== 0) return `${seconds} seconds`;
+  return seconds === 60 ? "1 minute" : `${seconds / 60} minutes`;
+}

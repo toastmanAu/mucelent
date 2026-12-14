@@ -121,11 +121,14 @@ async function decryptsWith(k: Uint8Array, blob: Uint8Array): Promise<boolean> {
 }
 
 /** Pydantic-like body check: object, no extra keys, typed and bounded fields. */
-function body(raw: unknown, spec: Record<string, { type: "string"; min?: number; max: number; optional?: boolean; oneOf?: string[] }>):
+function body(raw: unknown, spec: Record<string, { type: "string"; min?: number; max: number; optional?: boolean; oneOf?: string[] }>, allowSeconds = false):
   Record<string, string | undefined> | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
-  if (Object.keys(o).some((k) => !(k in spec))) return null;
+  if (Object.keys(o).some((k) => !(k in spec) && k !== "seconds")) return null;
+  // the one numeric field: an instrumental's length, 30 to 300 whole seconds
+  const secs = o["seconds"];
+  if (secs !== undefined && (!allowSeconds || o["kind"] !== "instrumental" || !Number.isInteger(secs) || (secs as number) < 30 || (secs as number) > 300)) return null;
   const out: Record<string, string | undefined> = {};
   for (const [k, s] of Object.entries(spec)) {
     const v = o[k];
@@ -298,7 +301,7 @@ class FakeProvider {
         idea: { type: "string", min: 1, max: 2000 }, kind: { type: "string", max: 20, oneOf: ["song", "instrumental"] },
         session: { type: "string", min: 1, max: 128 },
         style: { type: "string", min: 1, max: 200, optional: true },
-      });
+      }, true);
       if (!b) return c.json({ detail: "validation error" }, 422);
       if (!this.cfg.kinds.includes(b["kind"] as "song")) return reason(c, 400, "unsupported_kind");
       const preset = b["style"]?.trim(); // a chosen style preset comes back verbatim, like the real broker
@@ -315,7 +318,7 @@ class FakeProvider {
       const b = body(await c.req.json().catch(() => null), {
         idea: { type: "string", min: 1, max: 2000 }, kind: { type: "string", max: 20, oneOf: ["song", "instrumental"] },
         lyrics: { type: "string", max: 10_000, optional: true }, style: { type: "string", min: 1, max: 500 },
-      });
+      }, true);
       if (!b) return c.json({ detail: "validation error" }, 422);
       const kind = b["kind"] as "song" | "instrumental";
       if (!this.cfg.kinds.includes(kind)) return reason(c, 400, "unsupported_kind");

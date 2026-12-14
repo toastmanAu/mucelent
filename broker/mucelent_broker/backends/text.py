@@ -153,6 +153,12 @@ def _seconds(params: dict) -> int:
     return value
 
 
+def _length_words(seconds: int) -> str:
+    if seconds % 60:
+        return f"{seconds} seconds"
+    return "1 minute" if seconds == 60 else f"{seconds // 60} minutes"
+
+
 def validate_style(params: dict) -> str | None:
     """The optional listener-chosen style: None, or a single printable line of 1..STYLE_MAX chars."""
     value = params.get("style")
@@ -289,7 +295,7 @@ class TextBackend:
     def run(self, params: dict, out_dir: Path) -> Path:
         instrumental = params.get("kind") == "instrumental"
         style = validate_style(params)  # fail before spending a model call
-        if not instrumental:
+        if not instrumental or "seconds" in params:
             _seconds(params)
         messages = self._messages(params, instrumental, style)
         if instrumental:
@@ -345,6 +351,8 @@ class TextBackend:
         user = _wrap("idea", idea)
         if style is not None:
             user += "\n\n" + _wrap("style", style)
+        if instrumental and "seconds" in params:
+            user += f"\n\nThe piece is about {_length_words(_seconds(params))} long."
         if not instrumental:
             tags = ", ".join(f"[{t}]" for t in structure_for(_seconds(params)))
             user += (f"\n\nTarget structure, in order: {tags}. "

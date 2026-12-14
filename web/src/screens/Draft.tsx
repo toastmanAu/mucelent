@@ -2,6 +2,7 @@
 // (drafts_per_ip_per_hour in provider config); the provider does not say how many are left, so no count is
 // shown. One primary action: choose who renders it.
 
+import { lengthLabel } from "../state/flow";
 import { useEffect, useRef, useState } from "react";
 import { DraftLimitError, getSessionId, ProviderClient, type Kind } from "../api/provider";
 import type { ProviderEntry } from "../state/flow";
@@ -17,6 +18,8 @@ export interface DraftProps {
   kind: Kind;
   /** The style preset chosen on the idea screen ("" = none): a redraft keeps it. */
   preset?: string;
+  /** The instrumental's length in seconds: a redraft keeps it. */
+  seconds?: number;
   draft: DraftText;
   /** Who wrote the current draft. */
   draftBy: ProviderEntry;
@@ -28,7 +31,7 @@ export interface DraftProps {
   onNext: () => void;
 }
 
-export function Draft({ idea, kind, preset = "", draft, draftBy, drafter, onChange, onLimit, onBack, onNext }: DraftProps) {
+export function Draft({ idea, kind, preset = "", seconds, draft, draftBy, drafter, onChange, onLimit, onBack, onNext }: DraftProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inflight = useRef<AbortController | null>(null);
@@ -43,7 +46,7 @@ export function Draft({ idea, kind, preset = "", draft, draftBy, drafter, onChan
     const ac = new AbortController();
     inflight.current = ac;
     try {
-      const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId(), ac.signal, presetStyle(preset, kind));
+      const d = await new ProviderClient(drafter.url).draft(idea.trim(), kind, getSessionId(), ac.signal, presetStyle(preset, kind), seconds);
       if (ac.signal.aborted) return;
       onChange({ lyrics: d.lyrics, style: d.style }, drafter);
     } catch (e) {
@@ -67,7 +70,7 @@ export function Draft({ idea, kind, preset = "", draft, draftBy, drafter, onChan
     <section className="card screen" aria-labelledby="draft-title">
       <p className="eyebrow">Step 2 of 5 · Draft by <span className="eyebrow-name">{draftBy.info.name}</span></p>
       <h2 id="draft-title" className="title">{kind === "song" ? "Your lyrics and style" : "Your track brief"}</h2>
-      <p className="body">Edit anything you like. The provider you pick next renders exactly this.</p>
+      <p className="body">Edit anything you like. The provider you pick next renders exactly this{kind === "instrumental" && seconds !== undefined ? `, ${lengthLabel(seconds)} long` : ""}.</p>
       {kind === "song" && (
         <div className="field">
           <label htmlFor="lyrics">Lyrics</label>

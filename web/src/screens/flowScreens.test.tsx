@@ -384,3 +384,50 @@ describe("an instrumental asks for a track, not a song idea", () => {
     expect(onChange).toHaveBeenCalledWith({ lyrics: "", style: "Genre: ambient | Tempo: 72 BPM" });
   });
 });
+
+describe("an instrumental has a length", () => {
+  const bodies = () => (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
+    .map(([, init]) => JSON.parse((init as RequestInit).body as string) as Record<string, unknown>);
+
+  function renderIdea(kind: "song" | "instrumental", seconds?: number) {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ lyrics: "", style: "s" })));
+    const onSeconds = vi.fn();
+    render(<Idea idea="slow piano" kind={kind} {...(seconds === undefined ? {} : { seconds })} directory={{ status: "ok", entries: [entry] }}
+      drafter={entry} allLimited={false} onIdea={() => {}} onKind={() => {}} onSeconds={onSeconds} onDrafted={() => {}} onLimit={() => {}} />);
+    return { onSeconds };
+  }
+
+  it("offers lengths from 30 seconds to 5 minutes, one minute by default", () => {
+    const { onSeconds } = renderIdea("instrumental");
+    const select = screen.getByLabelText("Length") as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["30 seconds", "1 minute", "2 minutes", "3 minutes", "5 minutes"]);
+    expect(select.value).toBe("60");
+    fireEvent.change(select, { target: { value: "180" } });
+    expect(onSeconds).toHaveBeenCalledWith(180);
+  });
+
+  it("sends the chosen length with the draft", async () => {
+    renderIdea("instrumental", 180);
+    fireEvent.click(screen.getByRole("button", { name: "Write the draft" }));
+    await vi.waitFor(() => expect(bodies().length).toBe(1));
+    expect(bodies()[0]).toMatchObject({ kind: "instrumental", seconds: 180 });
+  });
+
+  it("a song has no length control and sends none", async () => {
+    renderIdea("song", 180);
+    expect(screen.queryByLabelText("Length")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Write the draft" }));
+    await vi.waitFor(() => expect(bodies().length).toBe(1));
+    expect("seconds" in bodies()[0]!).toBe(false);
+  });
+
+  it("a redraft keeps the length", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ lyrics: "", style: "s2" })));
+    render(<Draft idea="x" kind="instrumental" seconds={120} draft={{ lyrics: "", style: "s" }} draftBy={entry} drafter={entry}
+      onChange={() => {}} onBack={() => {}} onNext={() => {}} onLimit={() => {}} />);
+    expect(screen.getByText(/2 minutes/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Redraft" }));
+    await vi.waitFor(() => expect(bodies().length).toBe(1));
+    expect(bodies()[0]).toMatchObject({ seconds: 120 });
+  });
+});

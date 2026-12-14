@@ -26,7 +26,7 @@ from fastapi import FastAPI
 from fastapi import Request as HttpRequest
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import crypto
 from .broker_client import BrokerClient, BrokerError, JobNotFound, JobStatus
@@ -42,6 +42,8 @@ log = logging.getLogger("mucelent.provider")
 
 SONG_SECONDS = 90
 INSTRUMENTAL_SECONDS = 60
+# What a listener may ask for; the broker also holds the length under the model's own limit.
+INSTRUMENTAL_SECONDS_MIN, INSTRUMENTAL_SECONDS_MAX = 30, 300
 INVOICE_EXPIRY_S = 600
 # An invoice the node cannot find this long after creation is given up on.
 STALE_INVOICE_S = INVOICE_EXPIRY_S + 3600
@@ -93,10 +95,11 @@ def _read_lyrics_result(path: str) -> tuple[str, str]:
     return lyrics, style
 
 
-def _render_job(kind: str, lyrics: str, style: str) -> tuple[str, dict]:
+def _render_job(kind: str, lyrics: str, style: str, seconds: int | None = None) -> tuple[str, dict]:
+    """`seconds`: the length the request asked for; it applies to an instrumental only."""
     if kind == "song":
         return "song", {"style": style, "lyrics": lyrics, "seconds": SONG_SECONDS}
-    return "instrumental", {"style": style, "seconds": INSTRUMENTAL_SECONDS}
+    return "instrumental", {"style": style, "seconds": seconds or INSTRUMENTAL_SECONDS}
 
 
 class ProviderService:
@@ -240,7 +243,7 @@ class ProviderService:
         if r.id in self._cancel_pending:
             await self._cancel(r)
             return
-        kind, params = _render_job(r.kind, r.lyrics, r.style)
+        kind, params = _render_job(r.kind, r.lyrics, r.style, r.seconds)
         try:
             job = await self.broker.submit(kind, params)
         except BrokerError as e:  # retried next tick, until BROKER_LOSS_S
@@ -537,9 +540,21 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class DraftBody(_Body):
-    idea: str = Field(min_length=1, max_length=2000)
+class _LengthBody(_Body):
+    """A body that may carry an instrumental's length in whole seconds."""
     kind: Literal["song", "instrumental"]
+    seconds: int | None = Field(default=None, strict=True,
+                                ge=INSTRUMENTAL_SECONDS_MIN, le=INSTRUMENTAL_SECONDS_MAX)
+
+    @model_validator(mode="after")
+    def _only_an_instrumental_has_a_length(self):
+        if self.seconds is not None and self.kind != "instrumental":
+            raise ValueError("seconds applies to an instrumental only")
+        return self
+
+
+class DraftBody(_LengthBody):
+    idea: str = Field(min_length=1, max_length=2000)
     # Accepted for older web builds; grants nothing. Drafts are limited per client address.
     session: str | None = Field(default=None, max_length=128)
     # A style preset the listener chose: the model then writes only the lyrics (or a few extra tags).
@@ -553,9 +568,8 @@ class DraftBody(_Body):
         return v
 
 
-class RequestBody(_Body):
+class RequestBody(_LengthBody):
     idea: str = Field(min_length=1, max_length=2000)
-    kind: Literal["song", "instrumental"]
     lyrics: str = Field(default="", max_length=10_000)
     style: str = Field(min_length=1, max_length=500)
 
@@ -623,6 +637,8 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
             params = {"idea": body.idea, "kind": body.kind}
             if body.kind == "song":
                 params["seconds"] = SONG_SECONDS
+            elif body.seconds is not None:
+                params["seconds"] = body.seconds  # the arrangement is written to fit the length
             if body.style is not None:
                 params["style"] = body.style.strip()
             job = await broker.submit("lyrics", params)
@@ -659,7 +675,7 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
         refusal = svc.open_refusal(client)
         if refusal is not None:
             return _reason(429, refusal)
-        r = store.create(body.idea, body.kind, body.lyrics, body.style)
+        r = store.create(body.idea, body.kind, body.lyrics, body.style, body.seconds)
         svc.note_open_invoice(client, r.id)
         store.record_iteration(r.id, 0, body.kind, body.lyrics, body.style)
         k = crypto.new_key()
@@ -710,7 +726,7 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
             if kept is not None:
                 params["style"] = kept  # a rewrite changes the words, not the listener's style
         else:
-            kind, params = _render_job(body.action, lyrics, style)
+            kind, params = _render_job(body.action, lyrics, style, r.seconds)
         try:
             job = await broker.submit(kind, params)
         except BrokerError as e:

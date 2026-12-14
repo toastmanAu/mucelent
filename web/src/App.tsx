@@ -15,7 +15,7 @@ import { Pay } from "./screens/Pay";
 import { Providers } from "./screens/Providers";
 import { Resume } from "./screens/Resume";
 import { Wallet } from "./screens/Wallet";
-import { draftProvider, parseDirectory, startScreen, type Job, type ProviderEntry, type Screen } from "./state/flow";
+import { DEFAULT_INSTRUMENTAL_SECONDS, draftProvider, parseDirectory, startScreen, type Job, type ProviderEntry, type Screen } from "./state/flow";
 import { RequestsDb } from "./state/requests";
 import "./screens/Flow.css";
 
@@ -49,6 +49,7 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb, createRpcNode }: 
 
   const [idea, setIdea] = useState("");
   const [kind, setKind] = useState<Kind>("song");
+  const [seconds, setSeconds] = useState<number>(DEFAULT_INSTRUMENTAL_SECONDS); // an instrumental's length
   const [preset, setPreset] = useState(""); // style preset id; "" = the model picks the style
   const [draft, setDraft] = useState<DraftText | null>(null);
   const [draftBy, setDraftBy] = useState<ProviderEntry | null>(null);
@@ -109,7 +110,7 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb, createRpcNode }: 
   // A stable request object: Pay's prepare effect must not see a "new" request on every render.
   const lyrics = draft?.lyrics ?? "";
   const style = draft?.style ?? "";
-  const request = useMemo(() => ({ idea, kind, lyrics: kind === "song" ? lyrics : "", style }), [idea, kind, lyrics, style]);
+  const request = useMemo(() => ({ idea, kind, lyrics: kind === "song" ? lyrics : "", style, ...(kind === "instrumental" ? { seconds } : {}) }), [idea, kind, lyrics, style, seconds]);
 
   const newSong = useCallback(() => {
     setDraft(null);
@@ -127,7 +128,7 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb, createRpcNode }: 
           <>
           <Hero />
           <Idea
-            idea={idea} kind={kind} preset={preset} directory={directory} drafter={drafter}
+            idea={idea} kind={kind} preset={preset} seconds={seconds} onSeconds={setSeconds} directory={directory} drafter={drafter}
             allLimited={drafter === null && draftProvider(entries, kind) !== null}
             onIdea={setIdea} onKind={setKind} onPreset={setPreset} onLimit={limitDrafts}
             onDrafted={(d, by) => { setDraft(d); setDraftBy(by); setScreen({ kind: "draft" }); }}
@@ -138,7 +139,7 @@ export function App({ node, fetchImpl, openDb = defaultOpenDb, createRpcNode }: 
         if (!draft || !draftBy) return null;
         return (
           <Draft
-            idea={idea} kind={kind} preset={preset} draft={draft} draftBy={draftBy} drafter={drafter}
+            idea={idea} kind={kind} preset={preset} seconds={seconds} draft={draft} draftBy={draftBy} drafter={drafter}
             onChange={(d, by) => { setDraft(d); if (by) setDraftBy(by); }} onLimit={limitDrafts} onBack={() => setScreen({ kind: "idea" })} onNext={() => setScreen({ kind: "providers" })}
           />
         );
