@@ -15,7 +15,7 @@ const TX = "0x" + "ab".repeat(32);
 
 const PROVIDER: ProviderInfo = {
   id: "a", name: "Night Owl Studio", priceShannons: 20 * 1e8, allowance: 10, costs: {}, kinds: ["song"],
-  fnnPubkey: PEER, fnnWsAddr: WS, queueEtaS: 0, coverPriceShannons: 0n,
+  fnnPubkey: PEER, fnnWsAddr: WS, queueEtaS: 0, coverPriceShannons: 0n, songEngine: "yue2",
 };
 
 function storeWith(balance: bigint, opts: { openBehaviour?: "ready" | "stall" | "close" } = {}): FakeFiberStore {

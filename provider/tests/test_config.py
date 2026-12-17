@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -85,3 +87,23 @@ def test_fnn_p2p_addr_optional(tmp_path):
     assert load(tmp_path).fnn_p2p_addr is None
     c = load(tmp_path, "fnn_p2p_addr: /ip4/127.0.0.1/tcp/8240/p2p/QmPeer\n")
     assert c.fnn_p2p_addr == "/ip4/127.0.0.1/tcp/8240/p2p/QmPeer"
+
+
+def test_song_engine_defaults_to_yue2_and_accepts_ace(tmp_path):
+    base = ("id: a\nname: n\npublic_url: u\nfnn_rpc_url: r\nfnn_ws_addr: w\nprice_shannons: 5\n"
+            "kinds: [song]\nbroker_url: b\ndata_dir: d\n")
+    p = tmp_path / "c.yaml"
+    p.write_text(base)
+    assert ProviderConfig.load(p).song_engine == "yue2"
+    p.write_text(base + "song_engine: ace\n")
+    assert ProviderConfig.load(p).song_engine == "ace"
+    p.write_text(base + "song_engine: musicgen\n")
+    with pytest.raises(ValueError):
+        ProviderConfig.load(p)
+
+
+def test_live_provider_b_runs_ace():
+    cfg = ProviderConfig.load(Path(__file__).resolve().parents[2] / "ops" / "providers" / "b.yaml")
+    assert cfg.name == "Loop Garage" and cfg.song_engine == "ace"
+    a = ProviderConfig.load(Path(__file__).resolve().parents[2] / "ops" / "providers" / "a.yaml")
+    assert a.song_engine == "yue2"

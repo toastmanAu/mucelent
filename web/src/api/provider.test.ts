@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BrokerUnavailableError, DraftFailedError, DraftLimitError, DraftTimeoutError, NotFoundError,
-  ProviderError, UnsupportedKindError, FiberUnavailableError, NoCreditsError, NotSettledError, ProviderClient, ProviderHttpError,
+  ProviderError, TextTooLongError, UnsupportedKindError, FiberUnavailableError, NoCreditsError, NotSettledError, ProviderClient, ProviderHttpError,
   ProviderProtocolError, QueueFullError, TooManyOpenError, getSessionId, OpenLimitError, ProviderBusyError,
   CoverLimitError, CoversUnavailableError, NotReadyError,
 } from "./provider";
@@ -221,6 +221,15 @@ describe("cover art", () => {
     await expect(new ProviderClient(BASE).info()).rejects.toBeInstanceOf(ProviderProtocolError);
   });
 
+  it("info reads song_engine; an older provider without it ran YuE2", async () => {
+    mockFetch(json({ ...INFO, song_engine: "ace" }));
+    expect((await new ProviderClient(BASE).info()).songEngine).toBe("ace");
+    mockFetch(json(INFO));
+    expect((await new ProviderClient(BASE).info()).songEngine).toBe("yue2");
+    mockFetch(json({ ...INFO, song_engine: 7 }));
+    await expect(new ProviderClient(BASE).info()).rejects.toBeInstanceOf(ProviderProtocolError);
+  });
+
   it("a view without covers (an older provider) or with null covers parses as null", async () => {
     mockFetch(json(view(undefined)));
     expect((await new ProviderClient(BASE).getRequest("r1")).covers).toBeNull();
@@ -293,6 +302,7 @@ describe("cover art", () => {
 describe("typed errors for every provider reason", () => {
   const table: [number, string, new (...a: never[]) => ProviderError][] = [
     [400, "unsupported_kind", UnsupportedKindError],
+    [400, "text_too_long", TextTooLongError],
     [402, "no_credits", NoCreditsError],
     [404, "not_found", NotFoundError],
     [409, "not_settled", NotSettledError],
@@ -310,6 +320,12 @@ describe("typed errors for every provider reason", () => {
     [503, "queue_full", QueueFullError],
     [504, "draft_timeout", DraftTimeoutError],
   ];
+  it("text_too_long carries the engine's limit", async () => {
+    mockFetch(json({ reason: "text_too_long", max_chars: 4096 }, 400));
+    const e = await new ProviderClient(BASE).getRequest("r1").catch((x) => x);
+    expect(e).toBeInstanceOf(TextTooLongError);
+    expect(e.maxChars).toBe(4096);
+  });
   it.each(table)("%i %s", async (status, reason, cls) => {
     mockFetch(json({ reason, queue_eta_s: 7 }, status));
     const e = await new ProviderClient(BASE).getRequest("r1").catch((x) => x);

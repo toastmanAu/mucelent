@@ -18,7 +18,6 @@ import argparse
 import json
 import os
 import random
-import re
 import sys
 import time
 from pathlib import Path
@@ -33,39 +32,8 @@ MIN_FILL = 0.85              # never end the song before this share of the reque
 PEAK_CEILING = 0.98          # scale down instead of hard-clipping at 16-bit
 FADE_S = 2.0                 # fade applied when the length cap cuts the song
 
-# Lowercase section names from the lyrics backend -> the spelling in YuE2's own examples.
-SECTION_NAMES = {
-    "intro": "Intro",
-    "verse": "Verse",
-    "prechorus": "Pre-Chorus",
-    "chorus": "Chorus",
-    "interlude": "Interlude",
-    "bridge": "Bridge",
-    "outro": "Outro",
-}
-_TAG_LINE = re.compile(r"^\s*\[\s*([^\]]+?)\s*\]\s*$")
-
-
-def _section_name(raw: str) -> str:
-    key = re.sub(r"[\s_\-]+", "", raw.lower())
-    key = re.sub(r"\d+$", "", key)            # "verse 2" -> "verse"
-    if key in SECTION_NAMES:
-        return SECTION_NAMES[key]
-    return " ".join(w.capitalize() for w in re.split(r"[\s_]+", raw.strip()))
-
-
-def to_yue2_lyrics(lyrics: str) -> str:
-    """Rewrite section tags as YuE2 spells them and keep one blank line between sections."""
-    sections: list[list[str]] = []
-    for line in lyrics.replace("\r\n", "\n").split("\n"):
-        tag = _TAG_LINE.match(line)
-        if tag:
-            sections.append([f"[{_section_name(tag.group(1))}]"])
-        elif line.strip():
-            if not sections:
-                sections.append(["[Verse]"])
-            sections[-1].append(line.strip())
-    return "\n\n".join("\n".join(s) for s in sections)
+# Shared with ace_runner; YuE2's name kept for its callers and tests.
+to_yue2_lyrics = runner_common.tag_sections
 
 
 def token_budget(seconds: int) -> dict:

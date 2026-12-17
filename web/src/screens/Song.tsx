@@ -10,6 +10,7 @@ import type { ProviderEntry } from "../state/flow";
 import { CoverCard } from "./CoverCard";
 import { affordable, laterIterations, type IterAction } from "../state/flow";
 import { Spinner } from "./WalletParts";
+import { AceMusicLink } from "../credits";
 
 export interface SongProps {
   name: string;
@@ -29,6 +30,8 @@ export interface SongProps {
   cover: CoverContext | null;
   /** The hold invoice's payment hash, shown in the Fiber trail. */
   paymentHash: string;
+  /** The provider's song model ("yue2", "ace"); undefined while its info is unknown. */
+  songEngine?: string;
 }
 
 export interface CoverContext {
@@ -46,6 +49,9 @@ function credits(n: number): string {
 export function Song(p: SongProps) {
   const it0 = p.view?.iterations.find((i) => i.n === 0);
   const kind = it0?.kind === "instrumental" ? "instrumental" : "song";
+  // ACE's licence: "ACE Music" linked where the music is played.
+  const credit = kind === "song" && p.songEngine === "ace"
+    ? <p className="body credit">Made with <AceMusicLink /></p> : null;
   return (
     <section className="song screen" aria-labelledby="song-title">
       {p.unlocked && p.fullSrc ? (
@@ -54,6 +60,7 @@ export function Song(p: SongProps) {
           <h2 id="song-title" className="title reveal-title">Unlocked</h2>
           <p className="body">The provider took your payment and your node received the key. The full {kind} was decrypted in this browser.</p>
           <audio className="player" controls src={p.fullSrc} data-testid="full-audio" />
+          {credit}
           <div className="actions">
             <a className="btn btn-primary" href={p.fullSrc} download={`mucelent-${kind}.ogg`}>Download</a>
             <button type="button" className="btn btn-ghost" onClick={p.onNewSong}>Start a new song</button>
@@ -67,6 +74,7 @@ export function Song(p: SongProps) {
           {p.previewSrc
             ? <audio className="player" controls src={p.previewSrc} data-testid="preview-audio" />
             : <p className="body status"><Spinner />Loading the preview…</p>}
+          {credit}
           <p className="body status locked"><Spinner />{p.unlocked ? "Decrypting the full song…" : `Unlocking when ${p.name} releases the key…`}</p>
           {p.unlockError && <p className="error-text" role="alert">{p.unlockError}</p>}
           <FiberTrail stage={p.unlocked ? "settled" : "delivered"} paymentHash={p.paymentHash} name={p.name} />

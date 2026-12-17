@@ -4,6 +4,7 @@
 import type { Kind } from "../api/provider";
 import { formatEta, unavailable, type ProviderEntry, type Unavailable } from "../state/flow";
 import { formatCkb } from "./WalletParts";
+import { AceMusicLink } from "../credits";
 
 export interface ProvidersProps {
   entries: ProviderEntry[];
@@ -58,6 +59,11 @@ export function Providers({ entries, kind, queueFull, onChoose, onBack }: Provid
                   {e.info.kinds.map((k) => (k === "song" ? "Songs" : k === "instrumental" ? "Instrumentals" : k)).join(" · ")}
                   {eta && why === null ? ` · Queue ${eta}` : ""}
                 </p>
+                {e.info.kinds.includes("song") && (
+                  <p className="provider-meta">
+                    {e.info.songEngine === "ace" ? <>Songs made with <AceMusicLink /></> : "Songs made with YuE2"}
+                  </p>
+                )}
                 <p className="provider-meta">{creditTable(e.info.allowance, e.info.costs)}</p>
                 {why && <span className="badge">{reasonText(why, kind)}</span>}
               </div>

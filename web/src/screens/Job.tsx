@@ -7,7 +7,7 @@
 // is cross-origin isolated), and every blob URL is revoked when this screen goes away.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { NoCreditsError, NotFoundError, NotSettledError, ProviderClient, type ProviderInfo, type RequestView } from "../api/provider";
+import { NoCreditsError, NotFoundError, NotSettledError, ProviderClient, TextTooLongError, type ProviderInfo, type RequestView } from "../api/provider";
 import { unlock } from "../crypto/unlock";
 import { sleep, type ListenerNode } from "../fiber/ListenerNode";
 import { affordable, firstIteration, jobPhase, type IterAction, type Job, type KeyState, type ProviderEntry } from "../state/flow";
@@ -197,6 +197,8 @@ export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POL
         // The key is out (the provider called settle) but its state has not caught up yet.
         setIterError(FINALISING_MESSAGE);
         retry = !retried;
+      } else if (e instanceof TextTooLongError) {
+        setIterError(`These lyrics are too long for ${name}'s song model (at most ${e.maxChars.toLocaleString("en-US")} characters of style and lyrics).`);
       } else {
         setIterError(`${name} couldn't start that version. Try again in a moment.`);
       }
@@ -218,7 +220,7 @@ export function JobScreen({ job, node, db, entries, onNewSong, pollMs = VIEW_POL
     return (
       <Song
         name={name} view={view} unlocked={phase === "unlocked"} previewSrc={previewSrc} fullSrc={fullSrc}
-        unlockError={unlockError} paymentHash={job.paymentHash} costs={costs} exhausted={exhausted} busy={busy} iterError={iterError}
+        unlockError={unlockError} paymentHash={job.paymentHash} songEngine={info?.songEngine} costs={costs} exhausted={exhausted} busy={busy} iterError={iterError}
         iterSrc={iterSrc} onIterate={(a, i) => void iterate(a, i)} onNewSong={onNewSong}
         cover={coverEntry ? { provider: client, node, entry: coverEntry, requestId: job.requestId, onChanged: refreshView } : null}
       />

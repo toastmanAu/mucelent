@@ -47,6 +47,10 @@ export class BrokerUnavailableError extends ProviderHttpError {
   constructor(status = 502) { super(status, "broker_unavailable"); }
 }
 export class UnsupportedKindError extends ProviderHttpError { constructor() { super(400, "unsupported_kind"); } }
+/** Style + lyrics exceed what this provider's song engine takes in one prompt (ACE Music: 4096). */
+export class TextTooLongError extends ProviderHttpError {
+  constructor(readonly maxChars: number) { super(400, "text_too_long"); }
+}
 export class NotFoundError extends ProviderHttpError { constructor() { super(404, "not_found"); } }
 /** A cover invoice was asked for an option that cannot take one now (no ready set, or already settled). */
 export class NotReadyError extends ProviderHttpError { constructor() { super(409, "not_ready"); } }
@@ -71,6 +75,8 @@ export interface ProviderInfo {
   queueEtaS: number | null;
   /** Price of one full-size cover; 0n when the provider offers no covers (or predates them). */
   coverPriceShannons: bigint;
+  /** The provider's song model: "yue2" or "ace" (ACE Music); "yue2" for a provider predating it. */
+  songEngine: string;
 }
 export interface Draft { lyrics: string; style: string }
 /** `seconds`: the length of an instrumental; a song takes none. */
@@ -207,6 +213,7 @@ export function parseInfo(v: unknown): ProviderInfo {
     fnnPubkey: nullable(o, "fnn_pubkey", str), fnnWsAddr: nullable(o, "fnn_ws_addr", str),
     fnnP2pAddr: nullable(o, "fnn_p2p_addr", str), queueEtaS: nullable(o, "queue_eta_s", num),
     coverPriceShannons: nullable(o, "cover_price_shannons", shannons) ?? 0n,
+    songEngine: nullable(o, "song_engine", str) ?? "yue2",
   };
 }
 
@@ -422,6 +429,10 @@ export class ProviderClient {
       case "409 covers_unavailable": return new CoversUnavailableError();
       case "429 cover_limit": return new CoverLimitError();
       case "400 unsupported_kind": return new UnsupportedKindError();
+      case "400 text_too_long": {
+        const max = o["max_chars"];
+        return new TextTooLongError(typeof max === "number" && Number.isFinite(max) ? max : 0);
+      }
       case "404 not_found": return new NotFoundError();
       default: return new ProviderHttpError(status, reason);
     }

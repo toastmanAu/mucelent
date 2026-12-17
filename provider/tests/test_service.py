@@ -580,7 +580,7 @@ async def test_info_and_cors(env):
         "costs": {"song": 3, "instrumental": 2, "lyrics": 1}, "kinds": ["song", "instrumental"],
         "fnn_pubkey": "03" + "ab" * 32, "fnn_ws_addr": "/dns4/a.example/tcp/443/wss",
         "fnn_p2p_addr": None, "queue_eta_s": 77, "public_url": BASE,
-        "cover_price_shannons": 0}
+        "cover_price_shannons": 0, "song_engine": "yue2"}
     assert r.headers["access-control-allow-origin"] == "http://127.0.0.1:5173"
     r = await env.client.get("/info", headers={"Origin": "https://evil.example"})
     assert "access-control-allow-origin" not in r.headers
@@ -1098,3 +1098,65 @@ def test_store_adds_the_length_column_to_an_older_database(tmp_path):
     store = Store(path)
     assert store.get("a").seconds is None
     assert store.create("i", "instrumental", "", "s", 90).seconds == 90
+
+
+# ---- song engine (ACE Music beside YuE2) ----
+
+def test_song_engine_picks_the_broker_kind():
+    assert service._render_job("song", "l", "s", None)[0] == "song"
+    assert service._render_job("song", "l", "s", None, song_engine="yue2")[0] == "song"
+    assert service._render_job("song", "l", "s", None, song_engine="ace") == (
+        "song-ace", {"style": "s", "lyrics": "l", "seconds": service.SONG_SECONDS})
+    # The engine names a song model only; instrumentals stay on Stable Audio.
+    assert service._render_job("instrumental", "", "s", 60, song_engine="ace")[0] == "instrumental"
+
+
+async def test_paid_song_renders_on_the_providers_engine(env):
+    env.cfg.song_engine = "ace"
+    req = await env.settled_request()
+    assert env.broker.submitted[-1][0] == "song-ace"
+    assert env.store.get(req["id"]).state == "settled"
+
+
+async def test_song_iteration_renders_on_the_providers_engine(env):
+    env.cfg.song_engine = "ace"
+    req = await env.settled_request()
+    r = await env.client.post(f"/requests/{req['id']}/iterations", json={"action": "song"})
+    assert r.status_code == 200, r.text
+    assert env.broker.submitted[-1][0] == "song-ace"
+
+
+async def test_info_publishes_the_song_engine(env):
+    assert (await env.client.get("/info")).json()["song_engine"] == "yue2"
+    env.cfg.song_engine = "ace"
+    assert (await env.client.get("/info")).json()["song_engine"] == "ace"
+
+
+async def test_ace_provider_refuses_text_over_its_limit_before_any_invoice(env):
+    env.cfg.song_engine = "ace"
+    body = {"idea": "x", "kind": "song", "style": "lofi", "lyrics": "l" * (4096 - 4 + 1)}
+    r = await env.client.post("/requests", json=body)
+    assert r.status_code == 400
+    assert r.json() == {"reason": "text_too_long", "max_chars": 4096}
+    assert env.rpc.created == []
+    body["lyrics"] = "l" * (4096 - 4)  # exactly at the limit is fine
+    assert (await env.client.post("/requests", json=body)).status_code == 200
+
+
+async def test_text_limit_applies_to_ace_songs_only(env):
+    long = "l" * 5000
+    await env.create(lyrics=long)                       # YuE2 takes it
+    env.cfg.song_engine = "ace"
+    await env.create(kind="instrumental", lyrics=long)  # instrumentals are Stable Audio
+
+
+async def test_ace_song_iteration_over_the_limit_is_refused_without_spending(env):
+    env.cfg.song_engine = "ace"
+    req = await env.settled_request()
+    before = env.store.get(req["id"]).credits_left
+    submitted = len(env.broker.submitted)
+    r = await env.client.post(f"/requests/{req['id']}/iterations",
+                              json={"action": "song", "lyrics": "l" * 5000})
+    assert r.status_code == 400 and r.json()["reason"] == "text_too_long"
+    assert env.store.get(req["id"]).credits_left == before
+    assert len(env.broker.submitted) == submitted

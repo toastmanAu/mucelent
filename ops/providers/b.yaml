@@ -18,3 +18,5 @@ data_dir: "/home/phill/.local/share/mucelent/provider-b"
 site_origin: "https://mucelent.wyltekindustries.com"
 extra_origins: ["http://127.0.0.1:8480"]
 cover_price_shannons: 200000000    # 2 CKB to unlock one cover at full size; 0 or absent = cover art off
+# Songs on ACE Music V1 Flash (broker kind song-ace); Night Owl Studio (a.yaml) stays on YuE2.
+song_engine: ace

@@ -32,8 +32,8 @@ def test_gate_defaults_overrides_and_off_switch(monkeypatch):
     from mucelent_broker.vram import GIB
     monkeypatch.delenv("MUCELENT_VRAM_CHECK", raising=False)
     monkeypatch.delenv("MUCELENT_VRAM_NEED_GIB", raising=False)
-    assert vram_gate()["vram_need"] == {"lyrics": 18 * GIB, "song": 12 * GIB, "instrumental": 9 * GIB,
-                                        "cover": 19 * GIB}
+    assert vram_gate()["vram_need"] == {"lyrics": 18 * GIB, "song": 12 * GIB, "song-ace": 19 * GIB,
+                                        "instrumental": 9 * GIB, "cover": 19 * GIB}
     monkeypatch.setenv("MUCELENT_VRAM_NEED_GIB", "song=14.5, lyrics=0")
     need = vram_gate()["vram_need"]
     assert need["song"] == int(14.5 * GIB) and need["lyrics"] == 0 and need["instrumental"] == 9 * GIB

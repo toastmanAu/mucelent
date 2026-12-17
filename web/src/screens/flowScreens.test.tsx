@@ -9,9 +9,10 @@ import { JobScreen } from "./Job";
 import { JobGate } from "./JobGate";
 import { Draft } from "./Draft";
 import { Idea, draftErrorMessage } from "./Idea";
-import { DraftFailedError, DraftTimeoutError, OpenLimitError, ProviderBusyError, ProviderHttpError } from "../api/provider";
+import { DraftFailedError, DraftTimeoutError, OpenLimitError, ProviderBusyError, ProviderHttpError, TextTooLongError } from "../api/provider";
 import { createErrorMessage, Pay } from "./Pay";
 import { creditTable, Providers } from "./Providers";
+import { Song } from "./Song";
 import { presetById, STYLE_GROUPS, styleFor } from "../state/stylePresets";
 
 const FAST: Partial<NodeTiming> = { pollMs: 2, maxBackoffMs: 10, channelReadyTimeoutMs: 2_000, peerConnectTimeoutMs: 500 };
@@ -20,10 +21,11 @@ const PEER = "02" + "11".repeat(32);
 const WS = "/ip4/127.0.0.1/tcp/8230/ws/p2p/QmFakePeerAxphaxzzzzzzzzzzzzzzzzzzzzzzzzzz";
 const BASE = "https://p.example";
 
-const entry: ProviderEntry = parseDirectory([{
+const RAW_ENTRY = {
   id: "a", name: "Night Owl Studio", price_shannons: 2e9, allowance: 10, costs: { song: 3, instrumental: 2, lyrics: 1 },
   kinds: ["song"], fnn_pubkey: PEER, fnn_ws_addr: WS, queue_eta_s: 60, url: BASE, online: true,
-}])[0]!;
+};
+const entry: ProviderEntry = parseDirectory([RAW_ENTRY])[0]!;
 const request = { idea: "an idea", kind: "song" as const, lyrics: "la la", style: "pop" };
 
 let dbN = 0;
@@ -264,6 +266,10 @@ describe("draft timeout copy", () => {
 });
 
 describe("invoice refusal copy", () => {
+  it("text over an engine's limit says how long it may be and what to do", () => {
+    expect(createErrorMessage(new TextTooLongError(4096), "Loop Garage")).toEqual({ ok: false, queueFull: false,
+      message: "Loop Garage's song model takes at most 4,096 characters of style and lyrics. Shorten the lyrics, or pick another provider." });
+  });
   it("a per-client open-invoice limit tells the listener what to do", () => {
     const m = createErrorMessage(new OpenLimitError(), "Night Owl Studio");
     expect(m).toEqual({ ok: false, queueFull: false,
@@ -277,6 +283,14 @@ describe("provider cards", () => {
     expect(screen.getByText("10 credits: song 3 · instrumental 2 · lyrics 1")).toBeTruthy();
     expect(screen.getByText(/your payment is held until your song is ready/)).toBeTruthy();
     expect(screen.queryByText(/only when your song is ready/)).toBeNull();
+  });
+  it("an ACE provider's card credits ACE Music with a link; a YuE2 card names YuE2", () => {
+    const ace = parseDirectory([{ ...RAW_ENTRY, id: "b", name: "Loop Garage", url: "https://b.example", song_engine: "ace" }])[0]!;
+    render(<Providers entries={[entry, ace]} kind="song" queueFull={new Set()} onChoose={() => {}} onBack={() => {}} />);
+    const link = screen.getByRole("link", { name: "ACE Music" });
+    expect(link.getAttribute("href")).toBe("https://acemusic.ai");
+    expect(screen.getAllByRole("link", { name: "ACE Music" })).toHaveLength(1);
+    expect(screen.getByText("Songs made with YuE2")).toBeTruthy();
   });
   it("creditTable lists only the actions the provider prices, in a fixed order", () => {
     expect(creditTable(5, { lyrics: 1, song: 4 })).toBe("5 credits: song 4 · lyrics 1");
@@ -429,5 +443,29 @@ describe("an instrumental has a length", () => {
     fireEvent.click(screen.getByRole("button", { name: "Redraft" }));
     await vi.waitFor(() => expect(bodies().length).toBe(1));
     expect(bodies()[0]).toMatchObject({ seconds: 120 });
+  });
+});
+
+describe("song screen engine credit", () => {
+  const it0 = (kind: string) => ({ n: 0, kind, lyrics: "la", style: "pop", previewUrl: null, blobUrl: null,
+    audioUrl: null, pending: false, failed: false });
+  const view = (kind: string) => ({ state: "settled", creditsLeft: 8, queuePosition: null, etaS: null,
+    iterations: [it0(kind)], covers: null });
+  function renderSong(kind: string, songEngine: string | undefined, unlocked: boolean) {
+    render(<Song name="Loop Garage" view={view(kind)} unlocked={unlocked} previewSrc="blob:p"
+      fullSrc={unlocked ? "blob:f" : null} unlockError={null} costs={null} exhausted={false} busy={false}
+      iterError={null} iterSrc={{}} onIterate={() => {}} onNewSong={() => {}} cover={null}
+      paymentHash={"0x" + "ab".repeat(32)} songEngine={songEngine} />);
+  }
+
+  it.each([true, false])("credits ACE Music with a link on an ACE song (unlocked: %s)", (unlocked) => {
+    renderSong("song", "ace", unlocked);
+    expect(screen.getByRole("link", { name: "ACE Music" }).getAttribute("href")).toBe("https://acemusic.ai");
+  });
+  it("names no ACE credit for a YuE2 song, an unknown engine or an instrumental", () => {
+    renderSong("song", "yue2", true);
+    renderSong("song", undefined, true);
+    renderSong("instrumental", "ace", true);
+    expect(screen.queryByRole("link", { name: "ACE Music" })).toBeNull();
   });
 });

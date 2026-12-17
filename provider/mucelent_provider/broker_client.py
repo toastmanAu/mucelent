@@ -6,7 +6,7 @@ from typing import Any, Literal, get_args
 
 import httpx
 
-JobKind = Literal["lyrics", "song", "instrumental", "cover"]
+JobKind = Literal["lyrics", "song", "song-ace", "instrumental", "cover"]
 JobState = Literal["queued", "running", "done", "failed"]
 _STATES = frozenset(get_args(JobState))
 

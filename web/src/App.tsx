@@ -18,6 +18,7 @@ import { Wallet } from "./screens/Wallet";
 import { DEFAULT_INSTRUMENTAL_SECONDS, draftProvider, parseDirectory, startScreen, type Job, type ProviderEntry, type Screen } from "./state/flow";
 import { RequestsDb } from "./state/requests";
 import "./screens/Flow.css";
+import { AceMusicLink } from "./credits";
 
 export function Footer() {
   return (
@@ -25,6 +26,8 @@ export function Footer() {
       <a href="https://stability.ai/" target="_blank" rel="noopener noreferrer">Powered by Stability AI</a>
       {" · "}
       <span>YuE2 by M-A-P (CC BY-NC 4.0)</span>
+      {" · "}
+      <span>Songs by <AceMusicLink /> v1 Flash</span>
     </footer>
   );
 }

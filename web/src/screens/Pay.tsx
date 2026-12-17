@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   BrokerUnavailableError, FiberUnavailableError as ProviderFiberUnavailable, ProviderClient, QueueFullError,
-  OpenLimitError, TooManyOpenError, UnsupportedKindError, type CreateRequestInput, type CreatedRequest,
+  OpenLimitError, TooManyOpenError, TextTooLongError, UnsupportedKindError, type CreateRequestInput, type CreatedRequest,
 } from "../api/provider";
 import { InvoiceRejectedError, PaymentHashMismatchError, type ListenerNode } from "../fiber/ListenerNode";
 import { checkInvoice, songTitle, type Job, type ProviderEntry } from "../state/flow";
@@ -47,6 +47,7 @@ export function createErrorMessage(e: unknown, name: string): Prepared {
   if (e instanceof TooManyOpenError) return { ok: false, queueFull: false, message: `${name} has too many unpaid requests right now. Try again in a few minutes.` };
   if (e instanceof ProviderFiberUnavailable) return { ok: false, queueFull: false, message: `${name}'s Fiber node isn't answering, so it can't make an invoice. Try again or pick another provider.` };
   if (e instanceof BrokerUnavailableError) return { ok: false, queueFull: false, message: `${name}'s GPU isn't available right now. Pick another provider.` };
+  if (e instanceof TextTooLongError) return { ok: false, queueFull: false, message: `${name}'s song model takes at most ${e.maxChars.toLocaleString("en-US")} characters of style and lyrics. Shorten the lyrics, or pick another provider.` };
   if (e instanceof UnsupportedKindError) return { ok: false, queueFull: false, message: `${name} doesn't make that kind of track.` };
   return { ok: false, queueFull: false, message: `Couldn't get an invoice from ${name}. Try again.` };
 }

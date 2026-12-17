@@ -95,10 +95,25 @@ def _read_lyrics_result(path: str) -> tuple[str, str]:
     return lyrics, style
 
 
-def _render_job(kind: str, lyrics: str, style: str, seconds: int | None = None) -> tuple[str, dict]:
-    """`seconds`: the length the request asked for; it applies to an instrumental only."""
+# The broker job kind for a song, per song engine.
+SONG_KINDS = {"yue2": "song", "ace": "song-ace"}
+# Style + lyrics a song engine takes in one prompt (ACE Music's own limit; the broker refuses more).
+# Checked before an invoice exists, so a listener never pays for a render that cannot start.
+SONG_TEXT_LIMITS = {"ace": 4096}
+
+
+def song_text_too_long(song_engine: str, style: str, lyrics: str) -> int | None:
+    """The engine's limit when style + lyrics exceed it, else None."""
+    limit = SONG_TEXT_LIMITS.get(song_engine)
+    return limit if limit is not None and len(style) + len(lyrics) > limit else None
+
+
+def _render_job(kind: str, lyrics: str, style: str, seconds: int | None = None,
+                song_engine: str = "yue2") -> tuple[str, dict]:
+    """`seconds`: the length the request asked for; it applies to an instrumental only.
+    `song_engine`: the provider's song model (config `song_engine`); instrumentals ignore it."""
     if kind == "song":
-        return "song", {"style": style, "lyrics": lyrics, "seconds": SONG_SECONDS}
+        return SONG_KINDS[song_engine], {"style": style, "lyrics": lyrics, "seconds": SONG_SECONDS}
     return "instrumental", {"style": style, "seconds": seconds or INSTRUMENTAL_SECONDS}
 
 
@@ -243,7 +258,7 @@ class ProviderService:
         if r.id in self._cancel_pending:
             await self._cancel(r)
             return
-        kind, params = _render_job(r.kind, r.lyrics, r.style, r.seconds)
+        kind, params = _render_job(r.kind, r.lyrics, r.style, r.seconds, self.cfg.song_engine)
         try:
             job = await self.broker.submit(kind, params)
         except BrokerError as e:  # retried next tick, until BROKER_LOSS_S
@@ -613,7 +628,8 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
                 "fnn_pubkey": await svc.pubkey(), "fnn_ws_addr": cfg.fnn_ws_addr,
                 "fnn_p2p_addr": cfg.fnn_p2p_addr, "queue_eta_s": eta,
                 "public_url": cfg.public_url,  # what register-provider.ts registers
-                "cover_price_shannons": cfg.cover_price_shannons}
+                "cover_price_shannons": cfg.cover_price_shannons,
+                "song_engine": cfg.song_engine}
 
     def _client(request: HttpRequest) -> str:
         peer = request.client.host if request.client else None
@@ -664,6 +680,8 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
     async def create_request(body: RequestBody, request: HttpRequest):
         if body.kind not in cfg.kinds:
             return _reason(400, "unsupported_kind")
+        if body.kind == "song" and (limit := song_text_too_long(cfg.song_engine, body.style, body.lyrics)):
+            return _reason(400, "text_too_long", max_chars=limit)
         try:
             eta = await broker.queue_eta_s()
         except BrokerError:
@@ -726,7 +744,9 @@ def create_app(cfg: ProviderConfig, rpc: FiberRpc, broker: BrokerClient, store: 
             if kept is not None:
                 params["style"] = kept  # a rewrite changes the words, not the listener's style
         else:
-            kind, params = _render_job(body.action, lyrics, style, r.seconds)
+            if body.action == "song" and (limit := song_text_too_long(cfg.song_engine, style, lyrics)):
+                return _reason(400, "text_too_long", max_chars=limit)
+            kind, params = _render_job(body.action, lyrics, style, r.seconds, cfg.song_engine)
         try:
             job = await broker.submit(kind, params)
         except BrokerError as e:

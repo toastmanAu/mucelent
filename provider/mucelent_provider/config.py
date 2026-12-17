@@ -24,6 +24,9 @@ class ProviderConfig(BaseModel):
     allowance: int = Field(default=DEFAULT_ALLOWANCE, gt=0)
     costs: dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_COSTS))
     kinds: list[Literal["song", "instrumental"]]
+    # Which model renders this provider's songs: YuE2 (broker kind "song") or ACE Music V1 Flash
+    # (broker kind "song-ace"). Instrumentals are Stable Audio either way.
+    song_engine: Literal["yue2", "ace"] = "yue2"
     max_queue_eta_s: int = 1800
     max_open_invoices: int = Field(default=20, gt=0)  # global cap on open unpaid invoices
     # Per client (IPv4 address or IPv6 /48; CF-Connecting-IP from cloudflared on loopback).
