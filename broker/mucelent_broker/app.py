@@ -24,7 +24,8 @@ class SubmitBody(BaseModel):
 
 
 def create_app(backends: dict[str, Backend], work_dir: Path, **queue_opts) -> FastAPI:
-    """queue_opts go to JobQueue (the free-VRAM gate: vram_probe, vram_need, vram_wait_s)."""
+    """queue_opts go to JobQueue (the free-VRAM gate: vram_probe, vram_need, vram_wait_s; and
+    idle_unload_s)."""
     queue = JobQueue(backends, work_dir, **queue_opts)
 
     @contextlib.asynccontextmanager
