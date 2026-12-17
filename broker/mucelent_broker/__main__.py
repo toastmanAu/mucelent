@@ -63,6 +63,32 @@ def vram_gate() -> dict:
     return {"vram_probe": free_vram_bytes, "vram_need": {k: int(v * GIB) for k, v in need.items()}}
 
 
+# Seconds a loaded model may sit idle before the broker unloads it. ACE holds ~17.5 GiB (vLLM
+# sizes its share from the card's total memory) and its DiT worker busy-polls the GPU at 100%
+# while idle: left resident for 5 h on 2026-12-18 it starved the studio's ComfyUI. 600 s matches
+# open-palette's worker idle watchdog. Other kinds stay resident until a kind switch, as before.
+IDLE_UNLOAD_S = {"song-ace": 600.0}
+
+
+def idle_unload() -> dict:
+    """JobQueue option for idle unloading. MUCELENT_IDLE_UNLOAD_S="song-ace=600,song=300"
+    overrides seconds per kind (0 = never unload while idle)."""
+    seconds = dict(IDLE_UNLOAD_S)
+    for part in filter(None, (p.strip() for p in os.environ.get("MUCELENT_IDLE_UNLOAD_S", "").split(","))):
+        kind, sep, value = part.partition("=")
+        kind = kind.strip()
+        if not sep or kind not in KINDS:
+            raise SystemExit(f"MUCELENT_IDLE_UNLOAD_S: {part!r} is not known-kind=seconds")
+        try:
+            secs = float(value)
+        except ValueError:
+            raise SystemExit(f"MUCELENT_IDLE_UNLOAD_S: {part!r} is not kind=number") from None
+        if secs < 0:
+            raise SystemExit(f"MUCELENT_IDLE_UNLOAD_S: {part!r} is negative")
+        seconds[kind] = secs
+    return {"idle_unload_s": {k: v for k, v in seconds.items() if v > 0}}
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="mucelent-broker")
     p.add_argument("--fake", action="store_true", help="use fake backends for every kind")
@@ -72,7 +98,7 @@ def main() -> None:
     if args.fake:
         backends, gate = {k: FakeBackend(k) for k in KINDS}, {}
     else:
-        backends, gate = real_backends(), vram_gate()
+        backends, gate = real_backends(), {**vram_gate(), **idle_unload()}
     uvicorn.run(create_app(backends, default_work_dir(), **gate), host=args.host, port=args.port)
 
 

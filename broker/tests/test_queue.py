@@ -287,3 +287,55 @@ async def test_aged_cover_job_is_not_starved(tmp_path):
     assert q.status(cover).queue_position == 2
     clock.t += 1  # waited LYRICS_MAX_WAIT_S: it takes its turn ahead of newer paid work
     assert q.status(cover).queue_position == 1
+
+
+# ── Idle unload ───────────────────────────────────────────────────────────
+# A resident model (ACE holds ~17.5 GiB and its worker busy-polls the GPU) is unloaded once
+# the queue has been idle this long, so it does not hold the card between bursts of work.
+
+def make_idle(tmp_path, idle):
+    rec = Recorder()
+    backends = {k: RecBackend(k, rec) for k in ("lyrics", "song")}
+    return JobQueue(backends, tmp_path, idle_unload_s=idle), rec
+
+
+async def wait_for_call(rec, entry, timeout=2.0):
+    async def wait():
+        while entry not in rec.calls:
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(wait(), timeout)
+
+
+async def test_idle_model_is_unloaded_after_its_timeout(tmp_path, started):
+    q, rec = make_idle(tmp_path, {"song": 0.05})
+    ids = [q.submit("song", {})]
+    started(q)
+    await drain(q, ids)
+    await wait_for_call(rec, "song.unload")
+    assert rec.calls == ["song.load", "song.run", "song.unload"]
+
+
+async def test_next_job_after_idle_unload_loads_again(tmp_path, started):
+    q, rec = make_idle(tmp_path, {"song": 0.05})
+    started(q)
+    await drain(q, [q.submit("song", {})])
+    await wait_for_call(rec, "song.unload")
+    await drain(q, [q.submit("song", {})])
+    assert rec.calls == ["song.load", "song.run", "song.unload", "song.load", "song.run"]
+
+
+async def test_kind_without_timeout_stays_loaded(tmp_path, started):
+    q, rec = make_idle(tmp_path, {"song": 0.05})
+    started(q)
+    await drain(q, [q.submit("lyrics", {})])
+    await asyncio.sleep(0.2)
+    assert rec.calls == ["lyrics.load", "lyrics.run"]
+
+
+async def test_work_arriving_before_the_timeout_keeps_the_model(tmp_path, started):
+    q, rec = make_idle(tmp_path, {"song": 0.3})
+    started(q)
+    await drain(q, [q.submit("song", {})])
+    await asyncio.sleep(0.1)
+    await drain(q, [q.submit("song", {})])
+    assert rec.calls == ["song.load", "song.run", "song.run"]

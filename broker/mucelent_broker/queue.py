@@ -63,7 +63,8 @@ class JobQueue:
                  clock: Callable[[], float] = time.monotonic,
                  vram_probe: Callable[[], int | None] | None = None,
                  vram_need: dict[str, int] | None = None,
-                 vram_wait_s: float = 120.0, vram_poll_s: float = 2.0):
+                 vram_wait_s: float = 120.0, vram_poll_s: float = 2.0,
+                 idle_unload_s: dict[str, float] | None = None):
         self._backends = backends
         self._work_dir = Path(work_dir)
         self._retention_s = retention_s
@@ -79,6 +80,9 @@ class JobQueue:
         self._vram_need = dict(vram_need or {})
         self._vram_wait_s = vram_wait_s
         self._vram_poll_s = vram_poll_s
+        # Idle unload: a kind listed here is unloaded once the queue has been empty this many
+        # seconds after its last job, so a resident model does not hold the GPU between bursts.
+        self._idle_unload_s = {k: v for k, v in (idle_unload_s or {}).items() if v and v > 0}
 
     def submit(self, kind: str, params: dict) -> str:
         if kind not in self._backends:
@@ -152,7 +156,14 @@ class JobQueue:
         while True:
             while not self._queued:
                 self._wake.clear()
-                await self._wake.wait()
+                idle_s = self._idle_unload_s.get(self._loaded) if self._loaded else None
+                if idle_s is None:
+                    await self._wake.wait()
+                    continue
+                try:
+                    await asyncio.wait_for(self._wake.wait(), idle_s)
+                except asyncio.TimeoutError:
+                    await self._unload_idle()
             job = self._run_order()[0]
             self._queued.remove(job)
             job.state = "running"
@@ -168,6 +179,16 @@ class JobQueue:
             finally:
                 job.finished_at = self._clock()
                 self._running = None
+
+    async def _unload_idle(self) -> None:
+        kind, self._loaded = self._loaded, None  # even if unload raises, treat GPU as empty
+        if kind is None:
+            return
+        log.info("unloading %s after %.0f s idle", kind, self._idle_unload_s.get(kind, 0))
+        try:
+            await asyncio.to_thread(self._backends[kind].unload)
+        except Exception as exc:  # the next job of this kind loads afresh either way
+            log.warning("idle unload of %s failed: %s", kind, exc)
 
     async def _wait_for_vram(self, kind: str) -> None:
         """Hold a model load until the GPU has room for it; give up after vram_wait_s.
