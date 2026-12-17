@@ -27,9 +27,15 @@ in the repo only needs `systemctl --user daemon-reload` plus a restart of that u
 |---|---|---|---|
 | `mucelent-fnn-a` | provider-a Fiber node (`ops/fnn/exec.sh provider-a`) | P2P tcp+ws `0.0.0.0:8240`, RPC `127.0.0.1:8250` | P2P only; ws via tunnel `mucelent-a-ws` |
 | `mucelent-fnn-b` | provider-b Fiber node | P2P `0.0.0.0:8241`, RPC `127.0.0.1:8251` | P2P only; ws via tunnel `mucelent-b-ws` |
-| `mucelent-broker` | single-GPU broker, real backends (Ollama `qwen4:35b-a3b-q4_K_M`, YuE2, Stable Audio 3, FLUX.2 klein 4B for covers) | `127.0.0.1:8300` | no |
+| `mucelent-broker` | single-GPU broker, real backends (Ollama `qwen4:35b-a3b-q4_K_M`, YuE2, ACE Music v1 Flash as kind `song-ace`, Stable Audio 3, FLUX.2 klein 4B for covers) | `127.0.0.1:8300` | no |
 | `mucelent-provider-a` | "Night Owl Studio", 20 CKB, `[song]`, covers 2 CKB (`ops/providers/a.yaml`) | `127.0.0.1:8500` | yes, tunnel `mucelent-a` |
-| `mucelent-provider-b` | "Loop Garage", 12 CKB, `[instrumental, song]`, song costs 4, covers 2 CKB (`ops/providers/b.yaml`) | `127.0.0.1:8501` | yes, tunnel `mucelent-b` |
+| `mucelent-provider-b` | "Loop Garage", 12 CKB, `[instrumental, song]`, songs on ACE Music (`song_engine: ace`), song costs 4, covers 2 CKB (`ops/providers/b.yaml`) | `127.0.0.1:8501` | yes, tunnel `mucelent-b` |
+
+Song engine in the provider YAML: `song_engine: yue2` (default; broker kind `song`) or `ace`
+(broker kind `song-ace`, ACE Music v1 Flash from `/data/ace-music`; override with
+`MUCELENT_ACE_VENV` and `MUCELENT_ACE_MODELS` on the broker). `/info` reports it as `song_engine`.
+ACE needs 19 GiB of free GPU memory to load (an idle ComfyUI can hold more than that: unload its
+models with `curl -X POST -d '{"unload_models":true,"free_memory":true}' 127.0.0.1:8188/free`).
 
 Cover art settings in the provider YAML: `cover_price_shannons` (200000000 = 2 CKB on both live
 providers; 0 or absent switches cover art off, and `/info` reports the value) and

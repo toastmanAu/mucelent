@@ -37,6 +37,28 @@ testnet hackathon demo.
 The weights themselves are not in the repository; they stay in `/data/huggingface-cache` and
 `/data/hf-models`.
 
+## ACE Music song backend (Loop Garage)
+
+| What | Source | Licence | How Mucelent uses it |
+|---|---|---|---|
+| `acemusic` 0.3.0 (pipeline, session, option checks, WAV writer) | https://github.com/ACE-Music/ACE-Music-V1-Flash, commit `1ee1691`, installed at `/data/ace-music` | Apache-2.0 (code) | Called as a library from `broker/ace_runner/run.py`, in ACE's own venv (`/data/ace-music/.venv`). Generation options mirror open-palette's `studio/ace_worker.py` in Direct mode. |
+| ACE Music v1 Flash weights (language model, DiT, decoder) | `/data/ace-music/models` | ACE Music v1 Flash Community License (TimeDomain, Inc.) | Loop Garage's song model (`song_engine: ace`, broker kind `song-ace`). |
+
+Attribution, as the licence asks: "ACE Music" linked to https://acemusic.ai on the provider card and
+the song screen for an ACE provider, in the footer, and in the README. Commercial use is limited by
+the licence's section 4 (see "Licensing and market viability" in [submission.md](submission.md)):
+a website built mainly for music generation needs a separate written licence from TimeDomain,
+except a free, non-monetized demonstration.
+
+### Python packages in the ACE venv
+
+| Package | Version | Licence |
+|---|---|---|
+| vllm (ROCm build) | 0.34.0rc1.dev1108+gf8b29fab4.rocm100 | Apache-2.0 |
+| torch (ROCm build) | 2.13.0+rocm10.0.0 | BSD-3-Clause and others (as published) |
+| numpy | 2.4.6 | BSD-3-Clause |
+| soundfile | 0.14.0 | BSD-3-Clause (libsndfile: LGPL-2.1) |
+
 ## Text model (drafts)
 
 | What | Source | Licence | How Mucelent uses it |

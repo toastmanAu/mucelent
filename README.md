@@ -26,7 +26,8 @@ images first, and pay 2 CKB to unlock the one you want.
    tempo, arrangement, sound), keeping anything you stated outright, and that brief is the prompt
    for the music model. Drafts are free: six an hour per IP address, per provider. You can edit them.
 3. **Provider.** You pick a GPU provider. Each one shows its price, its models and its credit table.
-   A song is rendered with YuE2 (vocals); an instrumental with Stable Audio 3.
+   A song is rendered with YuE2 or [ACE Music](https://acemusic.ai) v1 Flash, depending on the
+   provider; an instrumental with Stable Audio 3.
 4. **Wallet.** A Fiber node starts in your browser tab. A testnet top-up button funds it, and it
    opens a channel straight to the provider. If you run your own `fnn`, you can use that instead.
 5. **Pay.** Your node pays a Fiber **hold invoice**. The money is locked in the channel, not spent.
@@ -115,7 +116,8 @@ Simulated or limited:
 - Fiber: `fnn` v0.11.0-rc2 (`b6f722f`, 2026-12-02); `@nervosnetwork/fiber-js` 0.11.0-rc2.
   Still the newest release when checked on 2026-12-11.
 - Text model: Ollama `qwen4:35b-a3b-q4_K_M`.
-- Song: YuE2-3B + YuE2-Vae (`yue2-infer` 0.1.5). Instrumental: Stable Audio 3 Medium.
+- Song: YuE2-3B + YuE2-Vae (`yue2-infer` 0.1.5) for Night Owl Studio; ACE Music v1 Flash
+  (TimeDomain, `acemusic`, ROCm vLLM) for Loop Garage. Instrumental: Stable Audio 3 Medium.
 - Cover art: FLUX.2 klein 4B (diffusers 0.43.0, `Flux2KleinPipeline`).
 - GPU: ROCm 7.2 on gfx1100. See [docs/rocm-notes.md](docs/rocm-notes.md).
 
@@ -124,7 +126,7 @@ Simulated or limited:
 | Path | What |
 |---|---|
 | `provider/` | Provider service (Python, FastAPI): hold invoices, encryption, settle/cancel, credits |
-| `broker/` | Single-GPU job queue with text (Ollama), YuE2, Stable Audio 3 and FLUX.2 klein backends |
+| `broker/` | Single-GPU job queue with text (Ollama), YuE2, ACE Music, Stable Audio 3 and FLUX.2 klein backends |
 | `web/` | Listener app (Vite, React): screens, browser and RPC Fiber nodes, in-browser decrypt |
 | `site/` | Site backend (Node, Hono): serves the app, provider list, registry reader, testnet top-up |
 | `ops/` | `fnn` configs, systemd user units, Cloudflare Tunnel config, provider configs |
@@ -143,6 +145,8 @@ Mucelent's code is new for this hackathon. Upstream code and model weights are l
 [docs/third-party.md](docs/third-party.md). YuE2 weights are CC BY-NC 4.0 (non-commercial).
 Stable Audio 3 is under the Stability AI Community License; see [NOTICE](NOTICE).
 Powered by Stability AI. Cover art uses FLUX.2 klein 4B by Black Forest Labs (Apache-2.0).
+Songs from Loop Garage are made with [ACE Music](https://acemusic.ai) v1 Flash, under the ACE
+Music v1 Flash Community License.
 
 Mucelent's own code is under the [MIT License](LICENSE). That licence does not cover the model
 weights, which keep the licences above.

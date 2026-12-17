@@ -15,7 +15,7 @@ what happens when things fail, and the bugs the live testnet runs found. Live re
 | Own-node client | `web/src/fiber/RpcNode.ts` | The same interface over a listener's own `fnn` JSON-RPC |
 | Provider | `provider/` (Python, FastAPI) | Hold invoices, render loop, encryption, settle/cancel, credits |
 | Provider Fiber node | `fnn` v0.11.0-rc2, one per provider | Auto-accepts inbound channels (100 CKB contribution) |
-| GPU broker | `broker/` | One GPU job at a time: Ollama text, YuE2 song, Stable Audio 3 instrumental, FLUX.2 klein 4B cover art |
+| GPU broker | `broker/` | One GPU job at a time: Ollama text, YuE2 or ACE Music song (per provider), Stable Audio 3 instrumental, FLUX.2 klein 4B cover art |
 | Cover art | `provider/mucelent_provider/covers.py`, `web/src/screens/CoverCard.tsx` | Free previews, one hold invoice per cover unlock |
 | Site backend | `site/` (Node, Hono) | Serves the app, provider list (file or registry), testnet top-up |
 
@@ -276,7 +276,7 @@ payment can still be held. These fixes are covered by tests; no node outage was 
 ## Third-party code
 
 All Mucelent code was written fresh for the hackathon. Upstream packages and model weights are
-used as published, not copied: YuE2 (`yue2-infer`), Stable Audio 3, FLUX.2 klein 4B (through
+used as published, not copied: YuE2 (`yue2-infer`), ACE Music v1 Flash (`acemusic`), Stable Audio 3, FLUX.2 klein 4B (through
 diffusers), Fiber (`fnn`, `fiber-js`),
 CCC, Ollama, and the npm and PyPI packages listed in [third-party.md](third-party.md).
 ROCm problems and their fixes are in [rocm-notes.md](rocm-notes.md).

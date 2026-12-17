@@ -295,6 +295,15 @@ sample songs, the Build on CKB Telegram group, and the CKB community Discord.
   with these weights, and Mucelent cannot run a paid song service on them on mainnet. The testnet
   demo moves no real value. A commercial launch has to use a different song model or get a
   commercial licence from the rights holders.
+- **ACE Music v1 Flash (Loop Garage's song model).** ACE Music v1 Flash Community License
+  (TimeDomain). Commercial use is allowed under US $500k annual revenue, but section 4.3 asks for a
+  separate written licence for any website built mainly to generate music, whatever the revenue.
+  Its exception (c) covers a free, non-monetized demonstration that is not presented as a
+  production service; the testnet demo moves no real value and is presented as a demo. So ACE
+  does not remove the mainnet blocker either: a paid song service on mainnet needs a licence from
+  TimeDomain (or from YuE2's rights holders). The licence also requires "ACE Music" linked to
+  https://acemusic.ai where music is made or played: the provider card, the song screen and the
+  footer show it, and so does the README.
 - **Stable Audio 3 (instrumental model).** Stability AI Community License. Free for research,
   non-commercial use, and commercial use by an entity under US $1M annual revenue. It requires a
   copy of the licence for users, the `NOTICE` file, and "Powered by Stability AI" shown on the
@@ -334,13 +343,14 @@ This entry claims the $20 allowance, for Claude Code (Anthropic), the tool used 
   bring-your-own node, one-machine simulation, all code written fresh), funded the testnet
   wallets, approved each live spend, reviewed the work, rewrote every document in his own voice
   and recorded the video.
-- Local AI models are part of the product: qwen4 writes lyrics, YuE2 and Stable Audio 3 make the
-  audio, FLUX.2 klein 4B makes the cover art.
+- Local AI models are part of the product: qwen4 writes lyrics, YuE2, ACE Music and Stable Audio 3
+  make the audio, FLUX.2 klein 4B makes the cover art.
 
 ## Third-party code and models
 
 See [third-party.md](third-party.md) and [`NOTICE`](../NOTICE). In short: Fiber (`fnn` and
-`fiber-js` 0.11.0-rc2, MIT for fiber-js), YuE2 (`yue2-infer`, CC BY-NC 4.0 weights), Stable Audio 3
+`fiber-js` 0.11.0-rc2, MIT for fiber-js), YuE2 (`yue2-infer`, CC BY-NC 4.0 weights), ACE Music v1 Flash (ACE Music v1 Flash Community
+License), Stable Audio 3
 (MIT code, Stability AI Community License weights, Gemma terms for the encoder), FLUX.2 klein 4B
 (Apache-2.0 weights, run with diffusers), CCC, Ollama, and
 the npm and PyPI packages listed there. None of Phill's earlier projects were copied or imported.

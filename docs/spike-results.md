@@ -184,3 +184,26 @@ K was never printed or logged. No code change was needed: 2 CKB clears every fnn
 FLUX.2 klein 4B runs on this card with stock ROCm 7.2 PyTorch wheels, bf16, MIOpen at its default:
 ~4–8 s per 1024×1024 image once MIOpen is warm, ~9 s load, ~17.4 GiB device-level delta with the
 text encoder moved to the CPU after encoding. The 2 CKB hold invoice flow works, twice in a row.
+
+## ACE Music spike (2026-12-17, RX 7900 XTX)
+
+ACE Music v1 Flash (`acemusic` 0.3.0, ROCm vLLM) measured through open-palette's `ace-worker`
+with ComfyUI's models unloaded first. GPU memory from the amdgpu sysfs counter
+(`mem_info_vram_used`) every 0.5 s; baseline 2.18 GiB.
+
+| Run | Wall time | Peak over baseline |
+|---|---|---|
+| 60 s song, first render (models load on it) | 33.8 s | 16.75 GiB |
+| 300 s song, warm | 100.0 s | 17.12 GiB |
+| 120 s instrumental (no lyrics), warm | 39.1 s | 16.69 GiB |
+| Idle between renders | | 16.76 GiB |
+
+The footprint is flat: ACE's vLLM sizes its share from the card's total memory
+(`acemusic/profile/device.py`, `vllm_budget`), not from what is free, so the figure is stable on
+this card. Broker gate: `song-ace` = 19 GiB (17.12 rounded up, plus 1 GiB, as for cover art).
+
+Then through Mucelent's own runner (`broker/ace_runner/run.py` via `AceBackend`): load 0.1 s
+(models load on the first job), 30 s song in 29.5 s from cold, 48 kHz stereo 24-bit WAV, 18.54 GiB
+used during the run. `unload()` ended all 35 processes in the runner's group (ACE's vLLM and audio
+workers are its children, not a new session) and GPU memory returned to the 2.20 GiB baseline.
+
