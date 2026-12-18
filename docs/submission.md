@@ -135,7 +135,7 @@ which most listeners do not hold.
 
 ## Video demonstration
 
-https://mucelent.wyltekindustries.com/demo-video Script: [video-script.md](video-script.md).
+https://mucelent.wyltekindustries.com/demo-video (script:  [video-script.md](video-script.md)).
 
 ## Technical breakdown: how Fiber is used
 
