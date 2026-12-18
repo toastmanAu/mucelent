@@ -64,7 +64,7 @@ Listener tab            Provider service          GPU broker          Provider f
      |  send_payment ------------------------------------------------------- >| TLC held
      |                        |<-- get_invoice: Received ----------------------|
      |                        |  render job ------------>|                     |
-     |  GET /requests/{id}    |  (poll status)           |  YuE2 / SA3         |
+     |  GET /requests/{id}    |  (poll status)           |  YuE2 / ACE / SA3   |
      |                        |<-- wav ------------------|                     |
      |                        |  preview (clear), MUC1 blob = AES-GCM(HKDF(K)) |
      |                        |  check blob decrypts with K                    |

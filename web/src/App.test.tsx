@@ -21,6 +21,9 @@ describe("App", () => {
     const link = screen.getByRole("link", { name: "Powered by Stability AI" });
     expect(link.getAttribute("href")).toBe("https://stability.ai/");
     expect(screen.getByText(/YuE2 by M-A-P \(CC BY-NC 4\.0\)/)).toBeTruthy();
+    expect(screen.getByText(/Lyrics: Qwen/)).toBeTruthy();
+    expect(screen.getByText(/Instrumentals: Stable Audio 3/)).toBeTruthy();
+    expect(screen.getByText(/Cover art: FLUX\.2 klein/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "ACE Music" }).getAttribute("href")).toBe("https://acemusic.ai");
     await act(async () => {});
   });

@@ -1,5 +1,5 @@
 [Unit]
-Description=Mucelent single-GPU broker (127.0.0.1:8300, real backends: Ollama text, YuE2, Stable Audio 3)
+Description=Mucelent single-GPU broker (127.0.0.1:8300, real backends: Ollama text, YuE2, ACE Music, Stable Audio 3, FLUX.2 klein)
 After=network-online.target
 Wants=network-online.target
 

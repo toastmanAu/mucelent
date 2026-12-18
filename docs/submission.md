@@ -17,6 +17,9 @@ song, encrypts it, and settles the payment. Settling reveals the preimage, and t
 song's decryption key, so the listener's own Fiber node receives the key at the moment the
 provider is paid. If the render fails, the payment is returned.
 
+Each provider chooses its own models. Night Owl Studio sings with YuE2 and Loop Garage with ACE
+Music v1 Flash; instrumentals use Stable Audio 3, lyrics qwen4, and cover art FLUX.2 klein 4B.
+
 Cover art shows the same primitive the other way round. After a song is unlocked, the provider
 renders four cover images first, and the listener sees them as watermarked previews for free.
 Unlocking one at full size is a 2 CKB hold invoice, and the preimage that settles it is the key

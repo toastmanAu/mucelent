@@ -194,8 +194,11 @@ Mucelent's own code is written for this project; these are installed from npm, n
 | @testing-library/react, @testing-library/dom (dev) | 16.3.3, 10.4.2 | MIT | Component tests |
 | @types/react, @types/react-dom (dev) | 19.3.3, 19.3.0 | MIT | Type definitions |
 
-The app footer shows the licence attributions ("Powered by Stability AI" linking to
-https://stability.ai/, and "YuE2 by M-A-P (CC BY-NC 4.0)").
+The app footer names the model behind each job and carries the licence attributions: "Lyrics:
+Qwen · Songs: YuE2 by M-A-P (CC BY-NC 4.0) or ACE Music v1 Flash, depending on the studio ·
+Instrumentals: Stable Audio 3, Powered by Stability AI · Cover art: FLUX.2 klein by Black Forest
+Labs". "Powered by Stability AI" links to https://stability.ai/ and "ACE Music" to
+https://acemusic.ai. An ACE provider's card and its song screen also say "made with ACE Music".
 
 
 ## Listener Fiber node (Task 13)

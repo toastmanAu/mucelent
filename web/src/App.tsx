@@ -21,13 +21,17 @@ import "./screens/Flow.css";
 import { AceMusicLink } from "./credits";
 
 export function Footer() {
+  // One line per job, so a listener can tell which model made what. The Stable Audio and ACE
+  // credits are licence requirements (see credits.tsx and NOTICE); keep their wording.
   return (
     <footer className="footer">
-      <a href="https://stability.ai/" target="_blank" rel="noopener noreferrer">Powered by Stability AI</a>
+      <span>Lyrics: Qwen</span>
       {" · "}
-      <span>YuE2 by M-A-P (CC BY-NC 4.0)</span>
+      <span>Songs: YuE2 by M-A-P (CC BY-NC 4.0) or <AceMusicLink /> v1 Flash, depending on the studio</span>
       {" · "}
-      <span>Songs by <AceMusicLink /> v1 Flash</span>
+      <span>Instrumentals: Stable Audio 3, <a href="https://stability.ai/" target="_blank" rel="noopener noreferrer">Powered by Stability AI</a></span>
+      {" · "}
+      <span>Cover art: FLUX.2 klein by Black Forest Labs</span>
     </footer>
   );
 }

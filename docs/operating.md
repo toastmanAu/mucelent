@@ -468,7 +468,7 @@ What protects the host's GPU today:
 - **One job at a time.** The broker has a single worker. Requests from both providers, however many
   arrive together, wait in one queue; two models never render at once.
 - **One model in memory at a time.** Before a different kind of job runs, the previous model is
-  unloaded. YuE2 and Stable Audio 3 each run in their own subprocess, so ending the process frees
+  unloaded. YuE2, ACE Music, Stable Audio 3 and FLUX.2 klein each run in their own subprocess, so ending the process frees
   its VRAM for certain; the text model is unloaded from Ollama (`keep_alive: 0`).
 - **Paid work first.** Songs and instrumentals run before free lyric drafts and cover sets (job
   kind `cover`); a low-priority job waits at most 120 s before it takes its turn.
