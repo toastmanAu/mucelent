@@ -198,9 +198,9 @@ Both providers share one GPU, so `broker/` runs one job at a time with one model
 - **Free-memory gate.** Before loading, the broker checks free GPU memory against the model's need
   (table above). Other software on the machine (ComfyUI, the desktop) can then not cause an
   out-of-memory failure halfway through a paid render.
-- **Idle unload.** ACE holds about 17.5 GiB and its worker keeps the GPU busy even when idle, so
-  the broker unloads it after 10 minutes without a job (`MUCELENT_IDLE_UNLOAD_S` changes the time
-  per kind; other models stay loaded until a different kind needs the GPU).
+- **Idle unload.** The GPU is shared with other work on the machine, so the broker unloads a
+  model after 10 minutes without a job (ACE by default; the live service sets every model with
+  `MUCELENT_IDLE_UNLOAD_S` in `ops/systemd/mucelent-broker.service`).
 - **Queue estimate.** `/eta` feeds the "ready in" figure on the provider cards and progress screen.
 
 ## What works and what is simulated
