@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mucelent: demo video</title>
+    <meta name="description" content="A walkthrough of Mucelent: an idea becomes a song, paid for once over Fiber, where the hold invoice's preimage is the song's decryption key." />
+    <link rel="stylesheet" href="/demo-video/tokens.css?v=2" />
+    <link rel="stylesheet" href="/demo-video/demo.css?v=2" />
+    <script src="/demo-video/demo.js?v=2" defer></script>
+  </head>
+  <body>
+    <main class="page">
+      <header class="head">
+        <p class="eyebrow">Fiber Network Product Hackathon</p>
+        <h1 class="title"><span class="brand">Mucelent</span>: demo video</h1>
+        <p class="lede">
+          A typed idea becomes a finished song, paid for once over Fiber. The hold invoice's
+          preimage is the song's decryption key, so the provider is paid at the moment the
+          listener's in-browser node receives the key.
+        </p>
+      </header>
+
+      <section class="stage" aria-label="Demo video">
+        <video id="demo" class="video" controls playsinline preload="metadata" hidden>
+          <!-- Bump ?v= whenever the file changes: Cloudflare caches .mp4 (and a 404 for it) for hours. -->
+          <source src="/demo-video/mucelent-demo.mp4?v=pending#t=0.1" type="video/mp4" />
+        </video>
+        <div id="pending" class="pending" role="status">
+          <span class="record" aria-hidden="true"></span>
+          <p class="pending-title">The demo video is on its way</p>
+          <p class="pending-body">It will play here once it is uploaded. Meanwhile, the app is live on CKB testnet.</p>
+        </div>
+      </section>
+
+      <nav class="actions" aria-label="Links">
+        <a class="button primary" href="/">Try it live</a>
+        <a class="button" href="https://github.com/toastmanAu/mucelent" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
+      </nav>
+
+      <footer class="foot">CKB testnet demo. No real funds move.</footer>
+    </main>
+  </body>
+</html>

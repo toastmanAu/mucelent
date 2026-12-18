@@ -135,7 +135,7 @@ which most listeners do not hold.
 
 ## Video demonstration
 
-`TODO(Phill): link to the recorded video.` Script: [video-script.md](video-script.md).
+https://mucelent.wyltekindustries.com/demo-video Script: [video-script.md](video-script.md).
 
 ## Technical breakdown: how Fiber is used
 
