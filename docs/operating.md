@@ -36,6 +36,8 @@ Song engine in the provider YAML: `song_engine: yue2` (default; broker kind `son
 `MUCELENT_ACE_VENV` and `MUCELENT_ACE_MODELS` on the broker). `/info` reports it as `song_engine`.
 ACE needs 19 GiB of free GPU memory to load (an idle ComfyUI can hold more than that: unload its
 models with `curl -X POST -d '{"unload_models":true,"free_memory":true}' 127.0.0.1:8188/free`).
+The broker unloads ACE after 600 s with no job; set `MUCELENT_IDLE_UNLOAD_S="song-ace=600,song=300"`
+on the broker to change it per kind (0 keeps a kind loaded).
 
 Cover art settings in the provider YAML: `cover_price_shannons` (200000000 = 2 CKB on both live
 providers; 0 or absent switches cover art off, and `/info` reports the value) and
