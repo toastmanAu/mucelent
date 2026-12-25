@@ -32,6 +32,15 @@ def test_request_uses_schema_and_keep_alive_zero(tmp_path):
 
 
 @respx.mock
+def test_every_draft_asks_for_a_context_that_fits_the_gpu(tmp_path):
+    # Without num_ctx Ollama uses the machine's default, which can overflow the 24 GB card.
+    route = respx.post(f"{URL}/api/chat").mock(side_effect=[reply("pop", "la la"), reply("pop", GOOD)])
+    run({"idea": "x", "kind": "song"}, tmp_path)
+    sizes = [json.loads(c.request.content).get("options", {}).get("num_ctx") for c in route.calls]
+    assert sizes == [16384, 16384]
+
+
+@respx.mock
 def test_missing_sections_retries_once_then_raises(tmp_path):
     route = respx.post(f"{URL}/api/chat").mock(return_value=reply("pop", "[verse]\nno chorus"))
     with pytest.raises(BackendError):

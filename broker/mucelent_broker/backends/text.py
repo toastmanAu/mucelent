@@ -11,6 +11,10 @@ from . import BackendError
 
 STYLE_MAX = 200
 TIMEOUT_S = 180.0
+# Ollama reserves GPU memory for the whole context. Its default here (102,400) can overflow the 24 GB
+# card and stall a draft; 16,384 fits. A maximum-length Chinese rewrite measured about 8,900 tokens of
+# input; emoji or rare characters at that length could need more.
+NUM_CTX = 16_384
 SECTION_RE = re.compile(r"\[\s*(verse|chorus|bridge|outro|intro)\s*\]", re.I)
 
 SCHEMA = {
@@ -371,7 +375,8 @@ class TextBackend:
 
     def _chat(self, messages: list[dict], schema: dict = SCHEMA) -> dict:
         body = {"model": self.model, "messages": messages, "format": schema,
-                "stream": False, "think": False, "keep_alive": 0}
+                "stream": False, "think": False, "keep_alive": 0,
+                "options": {"num_ctx": NUM_CTX}}
         try:
             with httpx.Client(timeout=TIMEOUT_S) as client:
                 r = client.post(f"{self.url}/api/chat", json=body)
