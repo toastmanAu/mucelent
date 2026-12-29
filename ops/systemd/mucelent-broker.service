@@ -11,7 +11,8 @@ Environment=PYTHONUNBUFFERED=1
 Environment=MUCELENT_TEXT_MODEL=qwen4:35b-a3b-q4_K_M
 Environment=MUCELENT_VENV_ROOT=/data/mucelent/venvs
 # The GPU is shared with the studio (ComfyUI, Stable Audio): every model unloads after 10 idle minutes.
-Environment=MUCELENT_IDLE_UNLOAD_S=song-ace=600,song=600,instrumental=600,cover=600
+# Lyrics frees the GPU after each job; lyrics=1 makes the next lyrics job check for free VRAM again.
+Environment=MUCELENT_IDLE_UNLOAD_S=song-ace=600,song=600,instrumental=600,cover=600,lyrics=1
 # Runner subprocesses (YuE2/SA3) belong to this unit: stopping it stops a render.
 KillMode=control-group
 TimeoutStopSec=30
